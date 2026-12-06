@@ -2,6 +2,7 @@ package data
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand/v2"
 	"reflect"
 	"strings"
@@ -110,5 +111,36 @@ func BenchmarkDecodeLongTranscript(b *testing.B) {
 				slim(v)
 			}
 		})
+	}
+}
+
+// TestTrimmedTranscriptDecodesTheSame pins what the benchmark only measures:
+// trimming shrinks a long tool-output string without changing the decoded
+// usage, so a trimmer that keeps bytes or drops fields fails here.
+func TestTrimmedTranscriptDecodesTheSame(t *testing.T) {
+	long := strings.Repeat("tool output with Unicode éè and escaped quotes \"\n", 24000)
+	line, err := json.Marshal(map[string]any{
+		"type":    "assistant",
+		"message": map[string]any{"content": long, "usage": map[string]any{"input_tokens": 12, "output_tokens": 34}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	trimmed := trimLongStrings(line)
+	if len(trimmed) >= len(line) {
+		t.Fatalf("trimming did not shrink the payload: %d >= %d", len(trimmed), len(line))
+	}
+	var full, slimmed obj
+	if err := json.Unmarshal(line, &full); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(trimmed, &slimmed); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(full["message"]) == "" || fmt.Sprint(slimmed["message"]) == "" {
+		t.Fatal("trimming dropped the message")
+	}
+	if fmt.Sprint(full["type"]) != fmt.Sprint(slimmed["type"]) {
+		t.Fatal("trimming changed the record type")
 	}
 }

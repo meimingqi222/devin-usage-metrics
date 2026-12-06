@@ -87,6 +87,16 @@ gh = { command = "npx" }
 	if _, err := deleteTOMLServer(src, "gh"); err == nil || !strings.Contains(err.Error(), "inline") {
 		t.Fatalf("delete got %v", err)
 	}
+
+	// The root forms a hand-edited config can hold instead of a table.
+	dotted := "model = \"o3\"\nmcp_servers.gh.command = \"npx\"\n"
+	if _, err := upsertTOMLServer(dotted, MCP{Name: "gh", Command: "uvx"}); err == nil {
+		t.Fatal("dotted root accepted")
+	}
+	inlineRoot := "mcp_servers = { gh = { command = \"npx\" } }\n"
+	if _, err := upsertTOMLServer(inlineRoot, MCP{Name: "gh", Command: "uvx"}); err == nil {
+		t.Fatal("root inline accepted")
+	}
 }
 
 func TestDeleteTOMLKeepsProfileWhenTripleQuoteInString(t *testing.T) {

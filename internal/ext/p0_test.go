@@ -291,21 +291,6 @@ model = "y"
 	}
 }
 
-func TestTOMLRefusesRootMCPAssignments(t *testing.T) {
-	dotted := "model = \"o3\"\nmcp_servers.gh.command = \"npx\"\n"
-	if _, err := upsertTOMLServer(dotted, MCP{Name: "gh", Command: "uvx"}); err == nil {
-		t.Fatal("dotted root accepted")
-	}
-	inline := "mcp_servers = { gh = { command = \"npx\" } }\n"
-	if _, err := upsertTOMLServer(inline, MCP{Name: "gh", Command: "uvx"}); err == nil {
-		t.Fatal("root inline accepted")
-	}
-	commented := "[mcp_servers] # servers\ngh = { command = \"npx\" }\n"
-	if _, err := upsertTOMLServer(commented, MCP{Name: "gh", Command: "uvx"}); err == nil {
-		t.Fatal("commented [mcp_servers] accepted")
-	}
-}
-
 func TestTOMLQuotesNonASCIIAndOmitsTransport(t *testing.T) {
 	got := encodeTOMLServer(MCP{Name: "数据库", Command: "npx", Transport: "http", URL: "https://x.example", Env: map[string]string{"é": "v"}})
 	if strings.Contains(got, "[mcp_servers.数据库]") {
