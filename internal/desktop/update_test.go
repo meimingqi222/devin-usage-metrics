@@ -63,18 +63,15 @@ func TestFailedInstallShowsItsError(t *testing.T) {
 		t.Fatalf("install error hidden: quit=%v message=%q texts=%v", quit, a.settingsUI.updateMessage, tt.Texts())
 	}
 	capture(t, tt, "update-install-failed")
-}
-
-// With nothing offered, the subtitle shows the installed version, not a bare "v".
-// It stays its own test: the dialog keeps the failure state from the test
-// above, so the two states cannot be rendered from one fixture.
-func TestUpToDateDialogShowsCurrentVersion(t *testing.T) {
-	a := fixture(t)
-	a.settingsUI.updateOpen = true
+	// With nothing offered the subtitle shows the installed version, not a bare
+	// "v" — the same dialog one state further on, so it stays in this test.
+	a.release = updater.Release{}
+	a.payload = ""
 	a.settingsUI.updateMessage = "Already up to date"
-	tt := ui.NewTester(a.updateDialog, 800, 600)
-	if !tt.HasText("v"+updater.CurrentVersion) || !tt.HasText("Later") || !tt.HasText("Check for updates") {
-		t.Fatalf("up-to-date dialog: %v", tt.Texts())
+	a.settingsUI.updateFailed = false
+	upToDate := ui.NewTester(a.updateDialog, 800, 600)
+	if !upToDate.HasText("v"+updater.CurrentVersion) || !upToDate.HasText("Later") || !upToDate.HasText("Check for updates") {
+		t.Fatalf("up-to-date dialog: %v", upToDate.Texts())
 	}
-	capture(t, tt, "update-up-to-date")
+	capture(t, upToDate, "update-up-to-date")
 }

@@ -21,3 +21,8 @@ Recording a password-generation key ID in the envelope would label snapshots pre
 Offline devices sealed with a retired password leave a permanent one-line "unreadable" note until they are updated or abandoned; their snapshots stay unreadable under the new password forever, which is inherent to end-to-end encryption. A device that never knew the old password still cannot read old-sealed data — rotation is not recovery.
 
 Verification: `internal/syncclient/accounts_test.go` `TestSyncAccountsPasswordRotation` (rotate, stale-device continue, catch-up, convergence) and the wrong-password tail of `TestEncryptedAccountSyncTwoDevicesAndWrongPassword` (no publish on a wrong password). `internal/desktop/account_sync_test.go` covers change-mode copy, the unreadable warning, and an end-to-end rotation that updates the remembered password.
+
+## Verification
+
+- `internal/syncclient/accounts_test.go::TestSyncAccountsPasswordRotation`
+- `internal/desktop/account_sync_test.go::TestAccountSyncRemembersPasswordAndSurvivesTemporaryFailure`

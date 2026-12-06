@@ -72,7 +72,7 @@ credentialid fix (the stable key was the bare email) and green after.
   `internal/accounts/claude_identity_regression_test.go` cover the full
   rotation and post-switch scenarios;
   `TestClaudeProfileEmailUpgradesUnnamedProfileWithoutHomeEnv` in
-  `internal/accounts/accounts_test.go` caught the active-marker guard
+  the accounts store tests caught the active-marker guard
   regression during development (it initially rejected the very injection
   that names an unnamed active profile).
 - `go test -race ./internal/accounts/ ./internal/credentialid/ ./internal/quota/`
