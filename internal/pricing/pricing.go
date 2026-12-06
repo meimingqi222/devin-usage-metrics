@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"testing"
 
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 )
@@ -73,18 +74,34 @@ func init() {
 	api = embedded("models-dev-pricing.json")
 	pro = embedded("devin-pro-pricing.json")
 	legacy = embedded("devin-model-pricing.json")
-	if !disabled() {
-		if b, e := os.ReadFile(cachePath("DEVIN_USAGE_MODELS_PATH", "models-dev.json")); e == nil {
-			if m, e := parseCatalog(b); e == nil {
-				api = m
-			}
-		}
-		if b, e := os.ReadFile(cachePath("DEVIN_USAGE_PRO_PRICING_PATH", "devin-pro-models.md")); e == nil {
-			if m, e := parsePro(b); e == nil {
-				pro = m
-			}
-		}
+	if disabled() {
+		return
 	}
+	api = cachedCatalog("DEVIN_USAGE_MODELS_PATH", "models-dev.json", parseCatalog, api)
+	pro = cachedCatalog("DEVIN_USAGE_PRO_PRICING_PATH", "devin-pro-models.md", parsePro, pro)
+}
+
+// cachedCatalog overlays a downloaded catalog on the embedded snapshot.
+//
+// A test binary uses the snapshot unless the test names a file: the same
+// fixture is otherwise priced on a machine with a fresh cache and renders
+// "unknown (no pricing match)" on one whose cached catalog is older or lacks
+// the bare alias, which makes the suite depend on the developer's machine.
+// An explicit DEVIN_USAGE_MODELS_PATH still wins, so a test that wants a
+// catalog can ask for one.
+func cachedCatalog(env, name string, parse func([]byte) (map[string]Price, error), fallback map[string]Price) map[string]Price {
+	if testing.Testing() && strings.TrimSpace(os.Getenv(env)) == "" {
+		return fallback
+	}
+	b, err := os.ReadFile(cachePath(env, name))
+	if err != nil {
+		return fallback
+	}
+	m, err := parse(b)
+	if err != nil {
+		return fallback
+	}
+	return m
 }
 func embedded(name string) map[string]Price {
 	b, _ := snapshots.ReadFile(name)
