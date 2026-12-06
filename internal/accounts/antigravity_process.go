@@ -222,6 +222,7 @@ type processInfo struct {
 }
 
 func listLanguageServers(ctx context.Context, app antigravityApp) []int {
+	guardRealMachine("languageServers")
 	return selectLanguageServers(listSystemProcesses(ctx), app)
 }
 
