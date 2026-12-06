@@ -61,7 +61,7 @@ The CLI is only one of the two sign-in stores. The desktop IDE — a VS Code for
 - `internal/accounts/devin_ide_test.go::TestDevinSwitchCreatesCLIWithoutLiveLogin`
 - `internal/accounts/devin_ide_test.go::TestDevinRefreshFailureFallsBackToSavedToken`
 - `internal/accounts/devin_ide_test.go::TestDevinIDEInjectionFailureKeepsTheCLISwitch`
-- `internal/accounts/devin_ide_test.go::TestDevinWithoutIDEInstallSwitchesCLIOnly`
+- `internal/accounts/devin_ide_test.go::TestDevinSwitchCreatesCLIWithoutLiveLogin`
 - `internal/accounts/devin_auth1_test.go::TestRefreshDevinIDERunsTheChain`
 - `internal/accounts/devin_auth1_test.go::TestEnrichDevinAuth1ExpandsBareAuth1`
 - `internal/devinide/inject_test.go::TestInjectWritesTheIDELayout`

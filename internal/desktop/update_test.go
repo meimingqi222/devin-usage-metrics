@@ -66,6 +66,8 @@ func TestFailedInstallShowsItsError(t *testing.T) {
 }
 
 // With nothing offered, the subtitle shows the installed version, not a bare "v".
+// It stays its own test: the dialog keeps the failure state from the test
+// above, so the two states cannot be rendered from one fixture.
 func TestUpToDateDialogShowsCurrentVersion(t *testing.T) {
 	a := fixture(t)
 	a.settingsUI.updateOpen = true

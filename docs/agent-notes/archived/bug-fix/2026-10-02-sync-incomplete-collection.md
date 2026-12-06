@@ -1,6 +1,8 @@
 # Agent Note: Reject incomplete usage snapshots before publishing
 
 Status: implemented
+Archived: 2026-12-06
+Superseded-by: 2026-12-06-sync-publication-safety.md
 
 ## Problem
 

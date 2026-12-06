@@ -1,6 +1,8 @@
 # Agent Note: Tray memory budgets
 
 Status: implemented
+Archived: 2026-12-06
+Superseded-by: 2026-12-06-memory-budgets.md
 
 ## Problem
 

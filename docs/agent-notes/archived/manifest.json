@@ -1,6 +1,14 @@
 {
+  "archived/architecture/2026-11-02-tray-memory-budgets.md": "bd14863923cce24835528031ddb0109df3911ce80b551258673eb8488acfe961",
+  "archived/bug-fix/2026-10-02-sync-audit-object-repair.md": "0ab96ef4328fd14a8347b38a47eb5ba844f55c6f1de004de5c316b85c32043f5",
+  "archived/bug-fix/2026-10-02-sync-gc-incomplete-roots.md": "3756224b50bdf60db9bb2a4e61e8058dd7478881488922480b0e8a864a986284",
+  "archived/bug-fix/2026-10-02-sync-incomplete-collection.md": "4b9f213828ea8e0f33d685923c05d898f00f9ffe898b12ffa5a60050b8018fa8",
   "archived/bug-fix/2026-10-03-antigravity-windows-login.md": "de6394c795370f52c8997615c5949a2b9a440efdbbf60e7875bdba16d67e18c1",
   "archived/bug-fix/2026-10-13-provider-model-pricing.md": "fcda915bc167b4bf99f5134b86db1776a40048d582b99771465efe76d8b6723e",
+  "archived/bug-fix/2026-10-22-go-importer-memory.md": "96724c68b8fb70220e652997f200c02672ded3cad97e7d1538024a98247a4f52",
+  "archived/bug-fix/2026-11-07-antigravity-claims-less-attribution.md": "3689c7edf13151d87fb64e1f0284eeb00bfc58e0e5aa11d9906ad565a8903648",
+  "archived/bug-fix/2026-11-07-antigravity-windows-credential-manager.md": "74691ebf083afcfd36b3b2cf5b3c884761381c75f6159781ed2aaa126ddb511f",
+  "archived/bug-fix/2026-11-07-switch-target-checks-and-lock.md": "8be7553090c106577e989091918894302a2d0d0427e619ae5db2d76e20029fff",
   "archived/feature/2026-11-04-encrypted-account-backups.md": "4a84fd9814f8d17d34db2873e6b1432dfc2b34817d1341351fd66f8f376943bc",
   "archived/spec-change/2026-11-04-windows-package-branding.md": "a73be41ce9a0b5046add364a4e696a4371f225a1c8ece98ee2004a90a5151747"
 }

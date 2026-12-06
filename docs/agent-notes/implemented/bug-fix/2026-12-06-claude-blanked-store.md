@@ -54,3 +54,8 @@ the UI language.
   no-overwrite rule; `TestClaudeBlankedStoreWithoutProfileCreatesNothing`
   and `TestClaudeBlankedRecognition` pin the negative cases in
   `internal/accounts/claude_blanked_regression_test.go`.
+
+Proved: with claudeBlankedDocument returning nil, the blanked skeleton is
+captured as a new account and TestClaudeBlankedStoreBindsTheSurvivingProfile
+fails on the binding assertion instead of keeping the existing profile.
+

@@ -226,6 +226,26 @@ func TestDevinSwitchCreatesCLIWithoutLiveLogin(t *testing.T) {
 	if hooks.closed != 0 || len(hooks.injected) != 0 {
 		t.Fatal("the IDE was touched although none is installed")
 	}
+	// An auth1 account still renews the CLI's session token with no IDE
+	// installed, and the IDE process itself stays untouched.
+	devinCLIFixture(t, home)
+	if _, err := store.Reconcile(quota.Discover(false)); err != nil {
+		t.Fatal(err)
+	}
+	auth1Profile, err := store.Add("devin", NormalizeDevinDocument(map[string]any{
+		"auth1_token": "auth1_start", "windsurf_api_key": "devin-session-token$saved",
+		"org_id": "org-saved", "email": "saved@example.com", "account_id": "account-saved",
+	}), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SwitchApp(context.Background(), "devin", auth1Profile.ID, live(t, "devin")); err != nil {
+		t.Fatal(err)
+	}
+	// The refresh ran, the IDE half did not.
+	if hooks.refreshed != 1 || hooks.closed != 0 {
+		t.Fatalf("refresh/close = %d/%d", hooks.refreshed, hooks.closed)
+	}
 }
 
 // A failed auth1 refresh degrades to the saved session token, as
@@ -302,34 +322,3 @@ func TestDevinIDEInjectionFailureKeepsTheCLISwitch(t *testing.T) {
 
 // No IDE install at all: the state database is absent, so even an
 // auth1-carrying account switches the CLI alone.
-func TestDevinWithoutIDEInstallSwitchesCLIOnly(t *testing.T) {
-	home := fixture(t)
-	devinCLIFixture(t, home)
-	hooks := useIDEHooks(t)
-	if err := os.Remove(hooks.stateDB); err != nil {
-		t.Fatal(err)
-	}
-	store := Open()
-	if err := store.SetEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Reconcile(quota.Discover(false)); err != nil {
-		t.Fatal(err)
-	}
-	doc := NormalizeDevinDocument(map[string]any{
-		"auth1_token": "auth1_start", "windsurf_api_key": "devin-session-token$saved",
-		"org_id": "org-saved", "email": "saved@example.com", "account_id": "account-saved",
-	})
-	profile, err := store.Add("devin", doc, "file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.SwitchApp(context.Background(), "devin", profile.ID, live(t, "devin")); err != nil {
-		t.Fatal(err)
-	}
-	// An auth1 account still refreshes the CLI's session token even when no
-	// IDE is installed; the IDE process itself must stay untouched.
-	if hooks.refreshed != 1 || hooks.closed != 0 {
-		t.Fatalf("refresh/close = %d/%d", hooks.refreshed, hooks.closed)
-	}
-}

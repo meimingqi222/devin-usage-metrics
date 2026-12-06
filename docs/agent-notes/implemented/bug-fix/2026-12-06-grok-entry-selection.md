@@ -62,3 +62,8 @@ crossed copy cannot trip this because its email would be foreign too.
   `TestGrokRepairRekeysForeignStableIDs` in
   `internal/accounts/grok_entry_regression_test.go` cover token
   comparison and the manifest self-heal.
+
+Proved: with GrokEntry iterating the map without the issuer check,
+TestGrokEntryIgnoresForeignSessions picks the foreign cursor entry and fails
+on the identity assertion (stable key would be the foreign user id).
+

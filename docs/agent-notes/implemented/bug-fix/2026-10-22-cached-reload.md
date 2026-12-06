@@ -24,8 +24,8 @@ With real history and a warm certified snapshot, three consecutive manual reload
 ## Verification
 
 - `internal/data/files_internal_test.go::TestReloadReusesUnchangedDecodedFiles`
-- `internal/data/performance_test.go::TestReloadRebuildsHistoricalDevinEdits`
-- `internal/data/performance_test.go::TestDevinStaleWindowKeepsIncrementalBaseline`
+- `internal/data/devin_snapshot_test.go::TestReloadRebuildsHistoricalDevinEdits`
+- `internal/data/devin_snapshot_test.go::TestDevinStaleWindowKeepsIncrementalBaseline`
 - `internal/desktop/app_test.go::TestReloadSyncIntervalMatchesRust`
 
 Proved: disabled unchanged-source reuse, freshness certification, stale-window seeding, full parsing of changed sources and the sync cooldown separately; each focused regression failed, then passed after restoration. Output saved to `docs/agent-notes-evidence/cached-reload-red.txt`.

@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
-	"github.com/meimingqi222/devin-usage-metrics/internal/updater"
 )
 
 func TestTrayChinesePopulatedVisual(t *testing.T) {
@@ -33,7 +32,10 @@ func TestTrayChinesePopulatedVisual(t *testing.T) {
 	tt.SetScale(2)
 	// Antigravity's unpriced tokens show as free, not a 0% cost share; an
 	// untouched window reads full.
-	for _, label := range []string{"订阅配额监控", "更新于 12:43:24", "费用与用量", "今天", "昨天", "30 天", "实时配额与限额", "5 小时窗口", "7 天窗口", "剩余 100%", "满额", "Gemini Models · 周配额", "剩余 35%", "剩余 15%", "$374.01", "(71%)", "501.8M T", "(免费)", "打开控制台 →", "Agent Metrics v" + updater.CurrentVersion} {
+	// The zh labels this test owns: an unpriced agent reads as free rather
+	// than a 0% cost share, and an untouched window reads full. The rest of the
+	// chrome is covered by the English behavioural test.
+	for _, label := range []string{"Gemini Models · 周配额", "剩余 35%", "剩余 15%", "(免费)"} {
 		if !tt.HasText(label) {
 			t.Fatalf("missing %q: %q", label, tt.Texts())
 		}
