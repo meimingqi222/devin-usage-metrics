@@ -121,6 +121,10 @@ func Of(provider string, doc map[string]any) Identity {
 		if email == "" {
 			email = str(doc["github_email"])
 		}
+		// A UserStatus protobuf read into the email slot (the shape a wrong
+		// field read stamped once) is not an identity: keeping it files the
+		// account under binary noise and syncs that noise to every device.
+		email = PlausibleEmail(email)
 		org := str(doc["org_id"])
 		if org == "" {
 			org = str(doc["devin_org_id"])
@@ -229,6 +233,25 @@ func join(parts ...string) string {
 		}
 	}
 	return strings.Join(out, "|")
+}
+
+// plausibleEmail keeps an address that could name an account and drops the
+// binary noise a wrong protobuf read once stamped into the email slot.
+func PlausibleEmail(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || strings.Count(value, "@") != 1 {
+		return ""
+	}
+	local, domain, _ := strings.Cut(value, "@")
+	if local == "" || !strings.Contains(domain, ".") {
+		return ""
+	}
+	for _, r := range value {
+		if r < 0x20 || r > 0x7e || r == '$' || r == ' ' {
+			return ""
+		}
+	}
+	return value
 }
 
 func jwtClaims(token string) map[string]any {

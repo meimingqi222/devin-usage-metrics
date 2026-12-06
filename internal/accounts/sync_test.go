@@ -374,3 +374,79 @@ func TestAccountSyncTakesOverAnOrphanFile(t *testing.T) {
 		t.Fatalf("orphan file was not kept aside: %v", matches)
 	}
 }
+
+// A saved record whose own copy is unreadable has no sync key, so an incoming
+// entry deriving its ID used to be filed as a second record under the same ID:
+// the list then shows one account twice and one row hides the other.
+func TestAccountSyncRestoresAnUnreadableRecordInsteadOfDuplicatingIt(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.Add("claude", map[string]any{
+		"claudeAiOauth": map[string]any{"emailAddress": "lost@example.test", "accessToken": "old", "refreshToken": "old-r"},
+	}, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(s.CredentialPath("claude", p.ID)); err != nil {
+		t.Fatal(err)
+	}
+	remote := Backup{Version: 1, Entries: []BackupEntry{{
+		Provider:   "claude",
+		ModifiedAt: time.Now().Add(time.Minute).UnixNano(),
+		Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "lost@example.test", "accessToken": "new", "refreshToken": "new-r"}},
+	}}}
+	r, err := s.ApplySync(remote)
+	if err != nil {
+		t.Fatalf("restoring an unreadable record: %v", err)
+	}
+	if r.Added != 0 || r.Updated != 1 {
+		t.Fatalf("result %+v", r)
+	}
+	seen := map[string]int{}
+	for _, profile := range s.List() {
+		seen[profile.Provider+"/"+profile.ID]++
+	}
+	for key, count := range seen {
+		if count != 1 {
+			t.Fatalf("%s is listed %d times", key, count)
+		}
+	}
+	doc, err := s.ProfileCredential("claude", p.ID)
+	if err != nil || str(obj(doc["claudeAiOauth"])["accessToken"]) != "new" {
+		t.Fatal("restored record did not take the incoming credential")
+	}
+}
+
+// A device that stamped raw UserStatus bytes into the email slot syncs that
+// blob. It cannot name an account: filing it creates a record nothing can
+// match, and every retry repeats it (the observed loop produced a fresh
+// orphaned file on each auto-sync).
+func TestAccountSyncIgnoresAnEntryWhoseIdentityIsBinaryNoise(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	noise := "edevin-synthetic-apikey$account-EXAMPLEnotarealid000\x12\x0bdevin.admin\x1a\x0bDevin Admin"
+	entry := BackupEntry{
+		Provider:   "devin",
+		ModifiedAt: time.Now().UnixNano(),
+		Credential: map[string]any{"email": noise, "org_id": "org-team", "account_id": "account-one", "windsurf_api_key": "devin-session-token$one"},
+	}
+	if got := Syncable(Backup{Version: 1, Entries: []BackupEntry{entry}}).Entries; len(got) != 0 {
+		t.Fatalf("a binary identity was published: %d entries", len(got))
+	}
+	r, err := s.ApplySync(Backup{Version: 1, Entries: []BackupEntry{entry}})
+	if err != nil {
+		t.Fatalf("poisoned entry failed the sync: %v", err)
+	}
+	if r.Added != 0 || len(s.List()) != 0 {
+		t.Fatalf("result %+v, profiles %d", r, len(s.List()))
+	}
+	if files, _ := filepath.Glob(filepath.Join(s.dir, "accounts", "*", "*.json*")); len(files) != 0 {
+		t.Fatalf("poisoned entry wrote files: %v", files)
+	}
+}

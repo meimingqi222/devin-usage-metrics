@@ -292,12 +292,25 @@ func profileSyncKey(p Profile, doc map[string]any) string {
 func Syncable(b Backup) Backup {
 	out := Backup{Version: b.Version, Entries: []BackupEntry{}, Deleted: maps.Clone(b.Deleted)}
 	for _, e := range b.Entries {
-		if syncIdentity(e) == "" {
+		if syncIdentity(e) == "" || implausibleIdentity(e) {
 			continue
 		}
 		out.Entries = append(out.Entries, e)
 	}
 	return out
+}
+
+// implausibleIdentity reports a document whose identity field carries binary
+// noise: a wrong protobuf read once stamped UserStatus bytes into the email
+// slot. It cannot name an account, and syncing it spreads the noise to every
+// device, re-creating the record on every retry.
+func implausibleIdentity(e BackupEntry) bool {
+	for _, key := range []string{"email", "github_email"} {
+		if raw, _ := e.Credential[key].(string); raw != "" && credentialid.PlausibleEmail(raw) == "" {
+			return true
+		}
+	}
+	return false
 }
 
 // MergeBackups unions portable file backups, including opaque credentials

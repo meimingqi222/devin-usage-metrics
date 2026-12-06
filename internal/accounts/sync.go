@@ -51,6 +51,17 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 	if err = validateBackup(merged); err != nil {
 		return
 	}
+	// A remote copy whose identity field is binary noise cannot name an
+	// account; filing it creates a record nothing can match again, and every
+	// sync retry repeats it.
+	kept := merged.Entries[:0]
+	for _, e := range merged.Entries {
+		if implausibleIdentity(e) {
+			continue
+		}
+		kept = append(kept, e)
+	}
+	merged.Entries = kept
 	wanted := map[string]BackupEntry{}
 	for _, e := range merged.Entries {
 		if key := syncIdentity(e); key != "" {
@@ -76,6 +87,14 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			// kept as it is and reported, never treated as deleted.
 			key := profileSyncKey(p, nil)
 			e, exists := wanted[key]
+			if !exists {
+				// The copy is unreadable, so its own key cannot be derived here;
+				// an incoming entry that derives this record's ID is still the same
+				// account and restores it.
+				if cand, ok := byID[p.Provider+"/"+p.ID]; ok {
+					e, exists, key = cand, true, syncIdentity(cand)
+				}
+			}
 			if key != "" && exists && s.active[p.Provider] != p.ID {
 				incoming := backupDocument(e, p.Kind)
 				raw, marshalErr := json.Marshal(incoming)
@@ -155,7 +174,28 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 		if runtime.GOOS == "darwin" && (e.Provider == "claude" || e.Provider == "antigravity") {
 			kind = "keychain"
 		}
-		p := Profile{ID: profileID(e.Provider, id, e.Credential, docHash(e.Credential)), Provider: e.Provider, Kind: kind, Label: credentialid.Label(e.Provider, id), Email: id.Email, StableID: id.Stable, Plan: id.Plan, Name: e.Name, NameModifiedAt: e.NameModifiedAt, ModifiedAt: e.ModifiedAt, CreatedAt: time.Now().Unix(), Credentials: docHash(e.Credential), Imported: true}
+		pid := profileID(e.Provider, id, e.Credential, docHash(e.Credential))
+		// An entry can derive the ID of a record this pass could not match: the
+		// record's own copy is unreadable, or its sync key changed shape. File the
+		// credential into that record; a second record under the same ID lists the
+		// same account twice and lets one row hide the other.
+		if at := indexProfile(profiles, e.Provider, pid); at >= 0 {
+			if s.active[e.Provider] == pid {
+				result.Protected++
+				continue
+			}
+			incoming := backupDocument(e, profiles[at].Kind)
+			raw, marshalErr := json.Marshal(incoming)
+			if marshalErr != nil {
+				return result, errors.New("invalid account document")
+			}
+			changes = append(changes, credentialChange{path: s.credentialPath(e.Provider, pid), data: raw, modified: e.ModifiedAt})
+			profiles[at].Name, profiles[at].NameModifiedAt = e.Name, e.NameModifiedAt
+			profiles[at].ModifiedAt, profiles[at].Credentials = e.ModifiedAt, docHash(incoming)
+			result.Updated++
+			continue
+		}
+		p := Profile{ID: pid, Provider: e.Provider, Kind: kind, Label: credentialid.Label(e.Provider, id), Email: id.Email, StableID: id.Stable, Plan: id.Plan, Name: e.Name, NameModifiedAt: e.NameModifiedAt, ModifiedAt: e.ModifiedAt, CreatedAt: time.Now().Unix(), Credentials: docHash(e.Credential), Imported: true}
 		path := s.credentialPath(p.Provider, p.ID)
 		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
 			// No profile above claimed this path, so it is a leftover from an
@@ -239,6 +279,16 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 	}
 	result.Skipped = skipped
 	return
+}
+
+// indexProfile finds a record by provider and ID in a rebuilt profile list.
+func indexProfile(profiles []Profile, provider, id string) int {
+	for i := range profiles {
+		if profiles[i].Provider == provider && profiles[i].ID == id {
+			return i
+		}
+	}
+	return -1
 }
 
 func backupDocument(e BackupEntry, kind string) map[string]any {

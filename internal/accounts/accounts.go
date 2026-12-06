@@ -825,6 +825,56 @@ func (s *Store) validateTargetLocked(provider, id string) (*Profile, map[string]
 // Reapply writes the target profile again without capturing the live
 // document. Hot-switching Antigravity kills its language server and needs
 // the new credential to win any write from the old child process.
+// dedupeProfilesLocked drops records that share a provider and ID. The fold
+// above merges records by stable claim; this one covers the state a sync could
+// leave behind, where an incoming entry derived an existing record's ID but was
+// filed as a second record anyway. Two records under one ID list the same
+// account twice and let one row hide the other.
+func (s *Store) dedupeProfilesLocked() bool {
+	at := make(map[string]int, len(s.data.Profiles))
+	kept := make([]Profile, 0, len(s.data.Profiles))
+	changed := false
+	for _, p := range s.data.Profiles {
+		key := p.Provider + "/" + p.ID
+		i, exists := at[key]
+		if !exists {
+			at[key] = len(kept)
+			kept = append(kept, p)
+			continue
+		}
+		changed = true
+		if richerRecord(p, kept[i], s) {
+			kept[i] = p
+		}
+	}
+	if changed {
+		s.data.Profiles = kept
+	}
+	return changed
+}
+
+// richerRecord reports whether a is the better record to keep when two share an
+// ID: a readable copy first, then a named identity, then the newer edit.
+func richerRecord(a, b Profile, s *Store) bool {
+	score := func(p Profile) int {
+		n := 0
+		if _, err := s.readCredential(p); err == nil {
+			n += 4
+		}
+		if p.Email != "" {
+			n += 2
+		}
+		if p.Name != "" {
+			n++
+		}
+		return n
+	}
+	if sa, sb := score(a), score(b); sa != sb {
+		return sa > sb
+	}
+	return a.ModifiedAt > b.ModifiedAt
+}
+
 func (s *Store) Reapply(provider, id string, live quota.Account) error {
 	if !live.Writable() {
 		return errors.New("the agent's sign-in store is read-only here")
@@ -1121,6 +1171,9 @@ func (s *Store) repairLocked() bool {
 		}
 	}
 	if s.foldDuplicateAccountsLocked() {
+		changed = true
+	}
+	if s.dedupeProfilesLocked() {
 		changed = true
 	}
 	if s.unsuppressSurvivorsLocked() {
