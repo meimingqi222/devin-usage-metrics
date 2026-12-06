@@ -40,6 +40,10 @@ go vet ./...
 go test -race ./...
 CGO_ENABLED=0 go build ./...
 
+# Privacy gate: personal data is refused before it enters history
+python scripts/privacy_scan.py --install   # pre-commit hook, once per clone
+python scripts/privacy_scan.py --history   # what the CI job runs
+
 # Native packaging; no Bun/npm needed
 go tool mygo build
 go tool mygo build -platform darwin/arm64,windows/amd64

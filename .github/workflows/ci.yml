@@ -78,6 +78,22 @@ jobs:
           CGO_ENABLED: '0'
         run: go test ./...
 
+  privacy:
+    name: Privacy gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The gate reads history, not just the tip.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Scan the working tree and the whole history
+        run: python scripts/privacy_scan.py --history
+      - name: Test the gate itself
+        run: python -m unittest discover -s tests -p test_privacy_scan.py
+
   sync-server:
     name: Sync server race / vet
     runs-on: ubuntu-latest

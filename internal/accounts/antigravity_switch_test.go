@@ -783,7 +783,7 @@ func TestCrossedCopyOfSavedLoginIsFlagged(t *testing.T) {
 	// a past naming pass.
 	crossed, err := s.Add("antigravity", map[string]any{
 		"access_token": "a-x", "refresh_token": "r-x",
-		"email": "user@example.test",
+		"email": "copied@example.test",
 	}, "file")
 	if err != nil {
 		t.Fatal(err)
@@ -791,7 +791,7 @@ func TestCrossedCopyOfSavedLoginIsFlagged(t *testing.T) {
 	// The true record of the copied login: the issuer's signed claims.
 	attested, err := s.Add("antigravity", map[string]any{
 		"access_token": "a-x", "refresh_token": "r-x",
-		"id_token": loginJWT(map[string]any{"email": "user@example.test", "sub": "sub-mmq"}),
+		"id_token": loginJWT(map[string]any{"email": "saved@example.test", "sub": "sub-1"}),
 	}, "file")
 	if err != nil {
 		t.Fatal(err)
@@ -816,7 +816,7 @@ func TestCrossedCopyOfSavedLoginIsFlagged(t *testing.T) {
 	// Bare-token captures rewrite the true record's file without claims;
 	// its email|sub record still outranks the stamped copy.
 	bare, _ := json.Marshal(map[string]any{
-		"access_token": "a-x", "refresh_token": "r-x", "email": "user@example.test",
+		"access_token": "a-x", "refresh_token": "r-x", "email": "saved@example.test",
 	})
 	if err := os.WriteFile(s.CredentialPath("antigravity", attested.ID), append(bare, '\n'), 0600); err != nil {
 		t.Fatal(err)

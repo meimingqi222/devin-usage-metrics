@@ -1,0 +1,11 @@
+#!/bin/sh
+# Privacy gate: refuse a commit that would publish personal data.
+# Installed with `python scripts/privacy_scan.py --install`, which points
+# core.hooksPath at this directory. Bypass in an emergency with --no-verify.
+root=$(git rev-parse --show-toplevel) || exit 1
+if command -v python3 >/dev/null 2>&1; then
+	python=python3
+else
+	python=python
+fi
+exec "$python" "$root/scripts/privacy_scan.py" --staged

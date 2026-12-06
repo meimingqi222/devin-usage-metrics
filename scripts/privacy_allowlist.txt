@@ -1,0 +1,38 @@
+# Values the privacy gate accepts. Every line is a reviewed promise that the
+# value is not personal, so keep the list short and explain each group.
+#
+#   file:<prefix>   skip a path (the gate's own sources describe the patterns)
+#   domain:<d>      allow any address at d (documentation and fixture domains)
+#   email:<addr>    allow one exact address
+#   home:<segment>  allow a home-directory name that is a placeholder
+#   text:<literal>  allow one exact matched value anywhere
+
+file:scripts/privacy_scan.py
+file:scripts/privacy_allowlist.txt
+file:tests/test_privacy_scan.py
+
+# Documentation and fixture domains.
+domain:example.com
+domain:example.org
+domain:example.net
+domain:example.test
+domain:example.invalid
+domain:localhost
+domain:db.local
+domain:users.noreply.github.com
+
+# Bot and CI identities that appear in commit metadata.
+email:noreply@github.com
+email:noreply@maka.dev
+email:noreply@anthropic.com
+email:amp@ampcode.com
+email:solo-agent@trae.ai
+
+# Home directories that are placeholders rather than people. `user` is what the
+# history rewrite left behind; `runner` is GitHub Actions.
+home:user
+home:runner
+home:Shared
+home:Public
+home:Default
+home:admin
