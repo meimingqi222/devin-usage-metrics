@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meimingqi222/devin-usage-metrics/internal/credentialid"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 )
 
@@ -288,5 +289,88 @@ func TestAccountSyncMatchesStableIdentity(t *testing.T) {
 	doc, err := s.ProfileCredential("codex", p.ID)
 	if err != nil || str(obj(doc["tokens"])["access_token"]) != "two" {
 		t.Fatal("matched account did not take the newer credential")
+	}
+}
+
+// An agent can blank a saved copy's identity fields (Claude does when it signs
+// out), leaving this device unable to derive the record's sync key. The
+// incoming entry still derives the same profile ID, so the sync must adopt it
+// instead of calling the copy's own file a foreign conflict and telling the
+// user to restart.
+func TestAccountSyncAdoptsClaimlessCopyOfTheSameRecord(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	blanked, err := s.Add("claude", map[string]any{
+		"claudeAiOauth": map[string]any{"emailAddress": "blank@example.test", "accessToken": "old", "refreshToken": "old-r"},
+	}, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.Add("claude", map[string]any{
+		"claudeAiOauth": map[string]any{"emailAddress": "other@example.test", "accessToken": "a2", "refreshToken": "r2"},
+	}, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.active["claude"] = other.ID // the blanked copy is not the one in use
+	if err := os.WriteFile(s.CredentialPath("claude", blanked.ID), []byte(`{"claudeAiOauth":{"accessToken":"","refreshToken":""}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	remote := Backup{Version: 1, Entries: []BackupEntry{{
+		Provider:   "claude",
+		ModifiedAt: time.Now().Add(time.Minute).UnixNano(),
+		Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "blank@example.test", "accessToken": "new", "refreshToken": "new-r"}},
+	}}}
+	r, err := s.ApplySync(remote)
+	if err != nil {
+		t.Fatalf("claimless copy was treated as a conflict: %v", err)
+	}
+	if r.Updated != 1 || r.Added != 0 || len(s.List()) != 2 {
+		t.Fatalf("result %+v, profiles %d", r, len(s.List()))
+	}
+	doc, err := s.ProfileCredential("claude", blanked.ID)
+	if err != nil || str(obj(doc["claudeAiOauth"])["accessToken"]) != "new" {
+		t.Fatal("adopted record did not take the incoming credential")
+	}
+}
+
+// A file at the incoming entry's path that no saved record claims is a leftover
+// from an interrupted import, not a saved copy in use: keep it aside and let
+// the entry have the ID instead of failing the whole sync.
+func TestAccountSyncTakesOverAnOrphanFile(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	remote := Backup{Version: 1, Entries: []BackupEntry{{
+		Provider:   "claude",
+		ModifiedAt: time.Now().UnixNano(),
+		Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "orphan@example.test", "accessToken": "new", "refreshToken": "new-r"}},
+	}}}
+	id := credentialid.Of("claude", remote.Entries[0].Credential)
+	path := s.credentialPath("claude", profileID("claude", id, remote.Entries[0].Credential, docHash(remote.Entries[0].Credential)))
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"claudeAiOauth":{"accessToken":"leftover"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	r, err := s.ApplySync(remote)
+	if err != nil {
+		t.Fatalf("orphan file failed the sync: %v", err)
+	}
+	if r.Added != 1 {
+		t.Fatalf("result %+v", r)
+	}
+	doc, err := s.ProfileCredential("claude", s.List()[0].ID)
+	if err != nil || str(obj(doc["claudeAiOauth"])["accessToken"]) != "new" {
+		t.Fatal("orphan file was not replaced by the incoming record")
+	}
+	if matches, _ := filepath.Glob(path + ".orphan-*"); len(matches) != 1 {
+		t.Fatalf("orphan file was not kept aside: %v", matches)
 	}
 }

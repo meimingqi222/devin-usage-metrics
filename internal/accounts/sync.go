@@ -57,6 +57,14 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			wanted[key] = e
 		}
 	}
+	// byID finds an incoming entry by the profile ID it would be filed under.
+	// A saved copy whose claim this device can no longer read (an agent
+	// blanked the identity fields) has no sync key, so the key lookup below
+	// misses it even though the entry is the same record.
+	byID := make(map[string]BackupEntry, len(merged.Entries))
+	for _, e := range merged.Entries {
+		byID[backupIdentity(e)] = e
+	}
 	profiles := make([]Profile, 0, len(s.data.Profiles)+len(wanted))
 	var changes []credentialChange
 	var skipped []SkippedAccount
@@ -88,11 +96,16 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			continue
 		}
 		key := profileSyncKey(p, doc)
-		if key == "" {
-			profiles = append(profiles, p)
-			continue
-		}
 		e, exists := wanted[key]
+		adopted := false
+		if !exists {
+			// Same record, seen through an incoming entry that still carries the
+			// claim this copy lost: adopt it instead of treating the copy's own
+			// file as a foreign conflict.
+			if cand, ok := byID[p.Provider+"/"+p.ID]; ok {
+				e, exists, adopted = cand, true, true
+			}
+		}
 		active := s.active[p.Provider] == p.ID
 		if !exists {
 			if merged.Deleted[key] > 0 {
@@ -106,6 +119,9 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			}
 			profiles = append(profiles, p)
 			continue
+		}
+		if adopted {
+			delete(wanted, syncIdentity(e))
 		}
 		delete(wanted, key)
 		incoming := backupDocument(e, p.Kind)
@@ -142,7 +158,14 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 		p := Profile{ID: profileID(e.Provider, id, e.Credential, docHash(e.Credential)), Provider: e.Provider, Kind: kind, Label: credentialid.Label(e.Provider, id), Email: id.Email, StableID: id.Stable, Plan: id.Plan, Name: e.Name, NameModifiedAt: e.NameModifiedAt, ModifiedAt: e.ModifiedAt, CreatedAt: time.Now().Unix(), Credentials: docHash(e.Credential), Imported: true}
 		path := s.credentialPath(p.Provider, p.ID)
 		if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-			return result, ErrBackupFileConflict
+			// No profile above claimed this path, so it is a leftover from an
+			// interrupted import rather than a saved copy in use. Keep it aside
+			// and let the incoming entry have the ID instead of failing the whole
+			// sync with an error the user cannot act on.
+			orphan := path + ".orphan-" + time.Now().UTC().Format("20060102T150405.000000000")
+			if renameErr := os.Rename(path, orphan); renameErr != nil {
+				return result, ErrBackupFileConflict
+			}
 		}
 		raw, marshalErr := json.Marshal(backupDocument(e, kind))
 		if marshalErr != nil {
