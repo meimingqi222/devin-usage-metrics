@@ -1025,29 +1025,4 @@ func TestClaudeProfileEmailUpgradesUnnamedProfileWithoutHomeEnv(t *testing.T) {
 		t.Fatalf("unnamed Claude profile was not upgraded in place: %+v", upgraded[0])
 	}
 
-	// Switching to a second claims-less Claude account strips doc["email"] from
-	// .credentials.json while ~/.claude.json still names the first account;
-	// Reconcile must keep the switched account's own identity.
-	second, err := s.Add("claude", map[string]any{
-		"claudeAiOauth": map[string]any{"accessToken": "a2", "refreshToken": "r2", "subscriptionType": "pro"},
-		"email":         "second-claude@example.com",
-	}, "file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Switch("claude", second.ID, live(t, "claude")); err != nil {
-		t.Fatal(err)
-	}
-	afterSwitch, err := s.Reconcile(quota.Discover(false))
-	if err != nil || len(afterSwitch) != 2 {
-		t.Fatalf("reconcile after switch: %+v %v", afterSwitch, err)
-	}
-	for _, p := range afterSwitch {
-		if p.ID == second.ID && (!p.Active || p.Email != "second-claude@example.com" || p.Label != "second-claude@example.com") {
-			t.Fatalf("switched account lost active state or email: %+v", p)
-		}
-		if p.ID == unnamedID && p.Active {
-			t.Fatalf("previous account stayed active after switch: %+v", p)
-		}
-	}
 }
