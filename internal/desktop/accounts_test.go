@@ -161,6 +161,20 @@ func TestTrayAccountSwitcher(t *testing.T) {
 		t.Fatalf("tray account menu missing: %q", tt.Texts())
 	}
 	capture(t, tt, "go-tray-account-menu")
+	// The menu's second action leaves the tray for the Accounts page.
+	pageShown := false
+	a.trayUI.openDashboard = func() { pageShown = true }
+	click(t, tt, "Manage accounts…")
+	tt.Frame()
+	if !pageShown || !a.accountsOpen() {
+		t.Fatalf("tray did not open the Accounts page: shown=%v screen=%q", pageShown, a.screen)
+	}
+	main := ui.NewTester(a.View, 1240, 900)
+	main.SetScale(2)
+	if !main.HasText("Switches the agent's own sign-in.") || !main.HasText("home@example.com") {
+		t.Fatalf("accounts page missing: %q", main.Texts())
+	}
+	capture(t, main, "go-accounts-page")
 }
 
 func TestAccountSwitchFromMenuWritesLive(t *testing.T) {

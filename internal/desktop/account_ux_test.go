@@ -9,7 +9,6 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/accounts"
-	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncclient"
 )
 
@@ -230,28 +229,6 @@ func TestDangerConfirmDefaultsToCancel(t *testing.T) {
 // TestTrayManageAccountsOpensThePage pins the tray entry: "Manage accounts…"
 // brings up the main window on the Accounts page, the one place accounts
 // are managed, instead of a dialog drawn in a window that may be hidden.
-func TestTrayManageAccountsOpensThePage(t *testing.T) {
-	a := accountFixture(t)
-	a.accounts = []accountResult{{account: quota.Account{Key: "claude", Provider: "claude", Label: "work@example.com"}, result: quota.Result{Plan: "Max", Windows: []quota.Window{{Label: "5h", UsedPercent: 20, ResetsAt: time.Now().Add(time.Hour).Unix()}}}}}
-	shown := false
-	a.trayUI.openDashboard = func() { shown = true }
-	tt := ui.NewTester(a.trayView, trayWidth, 520)
-	tt.SetScale(2)
-	click(t, tt, "Account switcher")
-	tt.Frame()
-	click(t, tt, "Manage accounts…")
-	tt.Frame()
-	if !shown || !a.accountsOpen() {
-		t.Fatalf("tray did not open the Accounts page: shown=%v screen=%q", shown, a.screen)
-	}
-	main := ui.NewTester(a.View, 1240, 900)
-	main.SetScale(2)
-	if !main.HasText("Switches the agent's own sign-in.") || !main.HasText("home@example.com") {
-		t.Fatalf("accounts page missing: %q", main.Texts())
-	}
-	capture(t, main, "go-accounts-page")
-}
-
 // signInFixture writes the GitHub session marker the sync UI reads as
 // "signed in", with an endpoint configured.
 func signInFixture(t *testing.T) {
