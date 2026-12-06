@@ -21,25 +21,60 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncdiag"
 )
 
-func TestCLILoginImportsIsolatedClaude(t *testing.T) {
+// Every agent's isolated login runs the same way: the CLI is pointed at a
+// throwaway home, writes its own credential file there, and CLILogin imports
+// it without touching the real one. One table, so a fourth agent only adds a
+// row.
+func TestCLILoginImportsIsolatedAgents(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell fixture")
 	}
-	bin := filepath.Join(t.TempDir(), "claude")
-	script := `#!/bin/sh
-mkdir -p "$CLAUDE_CONFIG_DIR"
-printf '%s' '{"claudeAiOauth":{"emailAddress":"new@example.com","accessToken":"a","refreshToken":"r"}}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
-`
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
+	cases := []struct {
+		agent  string
+		binEnv string
+		home   string
+		file   string
+		body   string
+		want   func(doc map[string]any) bool
+	}{
+		{
+			agent: "claude", binEnv: "CLAUDE_BIN", home: "CLAUDE_CONFIG_DIR", file: ".credentials.json",
+			body: `{"claudeAiOauth":{"emailAddress":"new@example.com","accessToken":"a","refreshToken":"r"}}`,
+			want: func(doc map[string]any) bool {
+				oauth, _ := doc["claudeAiOauth"].(map[string]any)
+				return oauth["emailAddress"] == "new@example.com"
+			},
+		},
+		{
+			agent: "codex", binEnv: "CODEX_BIN", home: "CODEX_HOME", file: "auth.json",
+			body: `{"tokens":{"access_token":"a","refresh_token":"r","id_token":"x.y.z","account_id":"acct"}}`,
+			want: func(doc map[string]any) bool {
+				tokens, _ := doc["tokens"].(map[string]any)
+				return tokens["account_id"] == "acct"
+			},
+		},
+		{
+			agent: "grok", binEnv: "GROK_BIN", home: "GROK_HOME", file: "auth.json",
+			body: `{"https://auth.x.ai::id":{"key":"k","refresh_token":"r","email":"grok@example.com","user_id":"u1","oidc_issuer":"https://auth.x.ai"}}`,
+			want: func(doc map[string]any) bool { return doc["https://auth.x.ai::id"] != nil },
+		},
 	}
-	t.Setenv("CLAUDE_BIN", bin)
-	doc, kind, err := CLILogin(context.Background(), "claude")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kind != "file" || doc["claudeAiOauth"].(map[string]any)["emailAddress"] != "new@example.com" {
-		t.Fatalf("imported %s %#v", kind, doc)
+	for _, tc := range cases {
+		t.Run(tc.agent, func(t *testing.T) {
+			bin := filepath.Join(t.TempDir(), tc.agent)
+			script := "#!/bin/sh\nmkdir -p \"$" + tc.home + "\"\nprintf '%s' '" + tc.body + "' > \"$" + tc.home + "/" + tc.file + "\"\n"
+			if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(tc.binEnv, bin)
+			doc, kind, err := CLILogin(context.Background(), tc.agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind != "file" || !tc.want(doc) {
+				t.Fatalf("imported %s %#v", kind, doc)
+			}
+		})
 	}
 }
 
@@ -288,49 +323,5 @@ func TestAntigravityOAuthCancelWithBrowserPreconnect(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Error("login cancellation waited indefinitely for browser connection")
-	}
-}
-
-func TestCLILoginImportsIsolatedCodex(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	bin := filepath.Join(t.TempDir(), "codex")
-	script := `#!/bin/sh
-mkdir -p "$CODEX_HOME"
-printf '%s' '{"tokens":{"access_token":"a","refresh_token":"r","id_token":"x.y.z","account_id":"acct"}}' > "$CODEX_HOME/auth.json"
-`
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("CODEX_BIN", bin)
-	doc, kind, err := CLILogin(context.Background(), "codex")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kind != "file" || doc["tokens"].(map[string]any)["account_id"] != "acct" {
-		t.Fatalf("imported %s %#v", kind, doc)
-	}
-}
-
-func TestCLILoginImportsIsolatedGrok(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("shell fixture")
-	}
-	bin := filepath.Join(t.TempDir(), "grok")
-	script := `#!/bin/sh
-mkdir -p "$GROK_HOME"
-printf '%s' '{"https://auth.x.ai::id":{"key":"k","refresh_token":"r","email":"grok@example.com","user_id":"u1","oidc_issuer":"https://auth.x.ai"}}' > "$GROK_HOME/auth.json"
-`
-	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("GROK_BIN", bin)
-	doc, kind, err := CLILogin(context.Background(), "grok")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if kind != "file" || doc["https://auth.x.ai::id"] == nil {
-		t.Fatalf("imported %s %#v", kind, doc)
 	}
 }
