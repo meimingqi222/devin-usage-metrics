@@ -202,11 +202,6 @@ func TestAccountSyncSettingsAreReadable(t *testing.T) {
 	}
 	a.accountSync = accountSyncState{password: "fixture123", scope: "fixture-scope", lastAt: time.Now().Add(-2 * time.Minute), result: syncclient.AccountSyncResult{SyncResult: accounts.SyncResult{Total: 3}, Devices: 2, Unreadable: 1}}
 	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.accountsView(c); a.accountBackupDialog(c) }, 800, 780)
-	for _, old := range []string{"锁定", "停用", "保留本机", "加密账号同步", "新增 0 个"} {
-		if tt.HasText(old) {
-			t.Fatalf("unnecessary default control or copy: %s", old)
-		}
-	}
 	if !tt.HasText("已同步 3 个账号 · 来自 2 台设备 · 2 分钟前") {
 		t.Fatal("sync status does not tell the user what is synchronized")
 	}

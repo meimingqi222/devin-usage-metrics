@@ -250,6 +250,9 @@ func TestAccountSwitchFromMenuWritesLive(t *testing.T) {
 	if work.ID == "" {
 		t.Fatal("work profile missing")
 	}
+	// The switch hands off to a quota refresh; letting it run past the test
+	// makes the temp config directory reappear while t.TempDir cleans up.
+	waitQuota(t, a)
 }
 
 // Devin's switch must not require a live CLI login first: the button creates
