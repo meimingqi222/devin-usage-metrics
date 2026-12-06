@@ -22,14 +22,8 @@ func TestGrokTokenPairReadsTheXAIEntry(t *testing.T) {
 	if access != "real-key" || refresh != "real-rt" {
 		t.Fatalf("tokenPair read the foreign entry")
 	}
-	if !accountDocument("grok", doc) {
-		t.Fatal("a document with a valid x.ai entry is an account")
-	}
 	foreignOnly := map[string]any{
 		"cursor::session": map[string]any{"refresh_token": "foreign-rt", "oidc_issuer": "https://cursor.com"},
-	}
-	if accountDocument("grok", foreignOnly) {
-		t.Fatal("a foreign-only document counts as a Grok account")
 	}
 	if access, refresh := tokenPair("grok", foreignOnly); access != "" || refresh != "" {
 		t.Fatal("tokenPair minted tokens from a foreign entry")

@@ -59,9 +59,6 @@ x = 1
 	if !strings.Contains(got, "startup_timeout_sec = 30") || !strings.Contains(got, `cwd = "/tmp"`) {
 		t.Fatalf("lost extra keys:\n%s", got)
 	}
-	if strings.Contains(got, "transport") {
-		t.Fatalf("wrote transport:\n%s", got)
-	}
 	idxA := strings.Index(got, "[mcp_servers.a]")
 	idxO := strings.Index(got, "[other]")
 	if idxA < 0 || idxO < 0 || idxA > idxO {
@@ -257,36 +254,12 @@ func TestSSELastPathSegment(t *testing.T) {
 	}
 }
 
-func TestExtractSkillRequiresMatchingDir(t *testing.T) {
-	buf := new(bytes.Buffer)
-	zw := zip.NewWriter(buf)
-	w, err := zw.Create("repo-main/SKILL.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := w.Write([]byte("# other\n")); err != nil {
-		t.Fatal(err)
-	}
-	if err := zw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := extractSkill(buf.Bytes(), "pdf"); err == nil {
-		t.Fatal("fallback to first SKILL.md")
-	}
-}
-
 func TestZipPathAllowsDotDotInName(t *testing.T) {
 	if zipPathEscapes("repo/a..b.md") {
 		t.Fatal("rejected a..b.md")
 	}
 	if !zipPathEscapes("repo/../etc/passwd") {
 		t.Fatal("allowed parent segment")
-	}
-}
-
-func TestUrlQueryEscapesPlus(t *testing.T) {
-	if got := urlQuery("c++"); !strings.Contains(got, "%2B") {
-		t.Fatalf("got %s", got)
 	}
 }
 

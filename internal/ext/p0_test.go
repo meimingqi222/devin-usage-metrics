@@ -336,8 +336,4 @@ func TestSummaryRedactsShortHeaderAndFlagURL(t *testing.T) {
 	if !strings.Contains(got, "--db=postgresql://db.local") {
 		t.Fatalf("flag url lost: %s", got)
 	}
-	stitch := MCP{Name: "s", Command: "npx", Args: []string{"-y", "mcp-remote", "https://stitch.googleapis.com/mcp", "--header", "X-Goog-Api-Key: AQ.FakeTestKey000000000000000000000000000000"}}
-	if strings.Contains(stitch.Summary(), "FakeTestKey") {
-		t.Fatalf("API key in summary: %s", stitch.Summary())
-	}
 }

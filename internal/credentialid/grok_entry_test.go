@@ -29,10 +29,6 @@ func TestGrokEntryIgnoresForeignSessions(t *testing.T) {
 	if id.Stable != "user@example.com|uid-1" || id.Email != "user@example.com" {
 		t.Fatalf("identity = %+v, want the x.ai account", id)
 	}
-	if id.Stable == Of("grok", grokDoc()).Stable {
-		// repeated calls agree — this tautology guards the deterministic
-		// iteration itself
-	}
 }
 
 // A document whose only credential entry is foreign is not a Grok login at

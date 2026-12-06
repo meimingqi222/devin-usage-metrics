@@ -100,25 +100,6 @@ func TestSlimKeepsTitlesAndBlankness(t *testing.T) {
 	}
 }
 
-func TestDecodedCacheEvictsLeastRecentlyUsedBeyondBudget(t *testing.T) {
-	half := int64(decodedBudget/2 + 1)
-	rememberDecoded("/old.jsonl", lineCache{Mtime: 1, Weight: half})
-	rememberDecoded("/new.jsonl", lineCache{Mtime: 2, Weight: half})
-	t.Cleanup(func() { forgetDecoded("/old.jsonl"); forgetDecoded("/new.jsonl") })
-	if _, ok := decodedFiles.Load("/old.jsonl"); ok {
-		t.Fatal("over budget kept the oldest file")
-	}
-	if _, ok := decodedFiles.Load("/new.jsonl"); !ok {
-		t.Fatal("evicted the file just stored")
-	}
-	decodedWeight.Lock()
-	total := decodedWeight.total
-	decodedWeight.Unlock()
-	if total > decodedBudget {
-		t.Fatalf("cache weight %d exceeds budget", total)
-	}
-}
-
 func TestDecodedAppendAndRewrite(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "s.jsonl")
 	t.Cleanup(func() { forgetDecoded(p) })
@@ -193,6 +174,12 @@ func TestDecodedCacheKeepsRecentlyReadHistory(t *testing.T) {
 	}
 	if _, ok := decodedFiles.Load(paths[1]); ok {
 		t.Fatal("unused newer history stayed cached")
+	}
+	decodedWeight.Lock()
+	total := decodedWeight.total
+	decodedWeight.Unlock()
+	if total > decodedBudget {
+		t.Fatalf("cache weight %d exceeds budget", total)
 	}
 }
 

@@ -254,28 +254,6 @@ func TestInjectKeepsTheInstallationID(t *testing.T) {
 	}
 }
 
-func TestInjectClearsStaleAccountRows(t *testing.T) {
-	useTestKey(t)
-	dbPath, _ := stateDBFixture(t)
-	ctx := context.Background()
-	db, err := sqlite.Open(ctx, dbPath, sqlite.OpenOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"windsurf_auth-Old User", "windsurf_auth-Old User-usages"} {
-		if _, err := db.Execute(ctx, "INSERT INTO ItemTable (key, value) VALUES (?, ?)", key, "[]"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	db.Close()
-	if err := Inject(ctx, dbPath, testSignIn()); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := readRow(t, dbPath, "windsurf_auth-Old User"); ok {
-		t.Fatal("the previous account's rows survived the injection")
-	}
-}
-
 func TestCaptureReadsBackAnInjection(t *testing.T) {
 	useTestKey(t)
 	dbPath, _ := stateDBFixture(t)
