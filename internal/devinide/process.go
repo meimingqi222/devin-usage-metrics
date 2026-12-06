@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 )
 
@@ -89,10 +90,20 @@ func installedExecutable() string {
 	return ""
 }
 
+// guardRealMachine keeps a test from quitting or launching the real editor.
+// The accounts package reaches these through variables it stubs in TestMain;
+// this is the backstop for a path that calls the implementation directly.
+func guardRealMachine(what string) {
+	if testing.Testing() {
+		panic("devinide: tests must stub " + what + " instead of touching the real editor")
+	}
+}
+
 // Close asks every IDE main process to exit, escalating to a forced kill
 // only for stragglers after the grace period. Returns once nothing named
 // like the IDE is left, or an error asking the user to close it manually.
 func Close(ctx context.Context, procs IDEProcess) error {
+	guardRealMachine("devinClose")
 	if !procs.Running {
 		return nil
 	}
@@ -162,6 +173,7 @@ func terminate(pid int, force bool) {
 // Launch restarts the IDE detached. A missing executable is not an error:
 // the switch already succeeded and the user can start the IDE themselves.
 func Launch(ctx context.Context, procs IDEProcess) error {
+	guardRealMachine("devinLaunch")
 	if procs.Exec == "" {
 		return nil
 	}

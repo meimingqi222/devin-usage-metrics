@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"testing"
 	"time"
 
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
@@ -36,8 +37,21 @@ var (
 	startAntigravity      = startAntigravityApp
 	languageServers       = listLanguageServers
 	killLanguageServer    = killPids
+	sweepOrphans          = sweepOrphanLanguageServers
+	waitAntigravity       = waitAntigravityRunning
 	writeSystemCredential = quota.WriteAntigravityKeychain
 )
+
+// guardRealMachine stops a test from reaching the real machine. Every
+// machine-facing implementation is called through one of the variables above,
+// which TestMain replaces for the whole package; this is the backstop for a
+// path that calls the implementation directly, so a forgotten stub fails the
+// test instead of quitting or relaunching the developer's editor.
+func guardRealMachine(what string) {
+	if testing.Testing() {
+		panic("accounts: tests must stub " + what + " instead of touching the real machine")
+	}
+}
 
 // SwitchApp switches an app with a live desktop client: Antigravity after
 // quitting its language service/client, and Devin across both the CLI and
@@ -187,14 +201,14 @@ func (s *Store) switchApp(ctx context.Context, provider, id string, live quota.A
 	if err := applyAntigravityMirrors(ctx, targetEmail, targetDoc); err != nil {
 		return err
 	}
-	sweepOrphanLanguageServers(ctx, app)
+	sweepOrphans(ctx, app)
 	if err := startAntigravity(ctx, app); err != nil {
 		return fmt.Errorf("sign-in switched, but reopening Antigravity failed: %w", err)
 	}
 	// The restart is part of the switch: give the client time to show up
 	// again before the caller refreshes accounts, or its card is missing
 	// until the next periodic refresh.
-	waitAntigravityRunning(ctx, 15*time.Second)
+	waitAntigravity(ctx, 15*time.Second)
 	return nil
 }
 
@@ -343,6 +357,7 @@ func installPrefix(app antigravityApp) string {
 // the engine port after the main window exits, making the restart reopen on
 // the previous account.
 func sweepOrphanLanguageServers(ctx context.Context, app antigravityApp) {
+	guardRealMachine("sweepOrphans")
 	for _, p := range listSystemProcesses(ctx) {
 		if isLanguageServerProcess(p) && matchesLanguageServerTarget(p, app) {
 			_ = signalProcess(ctx, p.pid, true)
@@ -351,6 +366,7 @@ func sweepOrphanLanguageServers(ctx context.Context, app antigravityApp) {
 }
 
 func killPids(ctx context.Context, pids []int) {
+	guardRealMachine("killLanguageServer")
 	for _, pid := range pids {
 		_ = signalProcess(ctx, pid, false)
 	}
@@ -389,6 +405,7 @@ func waitLanguageServerRespawn(ctx context.Context, app antigravityApp, old []in
 }
 
 func discoverAntigravity(ctx context.Context) (antigravityApp, error) {
+	guardRealMachine("findAntigravity")
 	switch runtime.GOOS {
 	case "windows":
 		return discoverWindowsAntigravity(ctx)
@@ -742,6 +759,7 @@ func appBundle(command string) string {
 }
 
 func stopAntigravityApp(ctx context.Context, app antigravityApp) error {
+	guardRealMachine("stopAntigravity")
 	pids := bundlePids(ctx, app)
 	for _, pid := range pids {
 		_ = signalProcess(ctx, pid, false)
@@ -853,6 +871,7 @@ func processAlive(ctx context.Context, pid int) bool {
 }
 
 func startAntigravityApp(ctx context.Context, app antigravityApp) error {
+	guardRealMachine("startAntigravity")
 	switch runtime.GOOS {
 	case "darwin":
 		target := firstNonEmpty(app.path, app.exec)
@@ -1041,6 +1060,7 @@ func (s *Store) verifySwitched(provider, id string, live quota.Account) error {
 // process list again after a restart. A slow launch only delays the next
 // account refresh, so this never fails.
 func waitAntigravityRunning(ctx context.Context, timeout time.Duration) {
+	guardRealMachine("waitAntigravity")
 	deadline := time.Now().Add(timeout)
 	for {
 		if app, err := findAntigravity(ctx); err == nil && app.running {

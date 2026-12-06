@@ -59,7 +59,11 @@ func useAuth1Server(t *testing.T, srv *httptest.Server) {
 	devinAuth1Base = srv.URL
 	oldIdentity := devinIdentityURL
 	devinIdentityURL = srv.URL + "/GetCurrentUserName"
-	t.Cleanup(func() { devinAuth1Base, devinIdentityURL = old, oldIdentity })
+	// These tests drive the real refresh chain against the fake server, so
+	// they take the implementation back from TestMain's no-op stub.
+	oldRefresh := devinRefresh
+	devinRefresh = RefreshDevinIDE
+	t.Cleanup(func() { devinAuth1Base, devinIdentityURL, devinRefresh = old, oldIdentity, oldRefresh })
 }
 
 func TestRefreshDevinIDERunsTheChain(t *testing.T) {
