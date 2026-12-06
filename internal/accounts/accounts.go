@@ -1170,10 +1170,10 @@ func (s *Store) repairLocked() bool {
 			changed = true
 		}
 	}
-	if s.foldDuplicateAccountsLocked() {
+	if s.dedupeProfilesLocked() {
 		changed = true
 	}
-	if s.dedupeProfilesLocked() {
+	if s.foldDuplicateAccountsLocked() {
 		changed = true
 	}
 	if s.unsuppressSurvivorsLocked() {
@@ -1271,7 +1271,18 @@ func (s *Store) foldDuplicateAccountsLocked() bool {
 				s.active[p.Provider] = kd.ID
 			}
 			s.suppressRecordBackupLocked(*dd)
-			_ = os.Remove(s.credentialPath(dd.Provider, dd.ID))
+			// Two records can share one path (the same provider and ID). Removing
+			// the dropped record's file then deletes the survivor's copy, which is
+			// exactly how a duplicated ID lost its sign-in.
+			shared := kd.ID == dd.ID
+			for j, other := range s.data.Profiles {
+				if !shared && j != drop && other.Provider == dd.Provider && other.ID == dd.ID {
+					shared = true
+				}
+			}
+			if !shared {
+				_ = os.Remove(s.credentialPath(dd.Provider, dd.ID))
+			}
 			s.data.Profiles = append(s.data.Profiles[:drop], s.data.Profiles[drop+1:]...)
 			changed, folded = true, true
 			break // indexes shifted; rescan until no pair remains

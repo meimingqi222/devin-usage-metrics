@@ -1030,3 +1030,44 @@ func TestFoldDuplicateRecords(t *testing.T) {
 		}
 	})
 }
+
+// Two records can share one profile ID (a sync could file the same ID twice).
+// Folding them used to remove the shared path along with the dropped record,
+// which deleted the surviving record's only copy of its sign-in.
+func TestRepairKeepsTheFileOfADuplicatedID(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	first, err := s.Add("devin", NormalizeDevinDocument(map[string]any{
+		"windsurf_api_key": "devin-session-token$one", "org_id": "org-team", "email": "one@example.test",
+	}), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	dup := first
+	dup.StableID = "two@example.test|org-team"
+	dup.Email = "two@example.test"
+	dup.Kind = "file"
+	dup.ModifiedAt = first.ModifiedAt + 1
+	s.data.Profiles = append(s.data.Profiles, dup)
+	if err := s.saveLocked(); err != nil {
+		s.mu.Unlock()
+		t.Fatal(err)
+	}
+	s.mu.Unlock()
+
+	reopened := Open()
+	if err := reopened.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	profiles := reopened.List()
+	if len(profiles) != 1 || profiles[0].ID != first.ID {
+		t.Fatalf("repair left %+v", profiles)
+	}
+	if _, err := os.Stat(reopened.CredentialPath("devin", first.ID)); err != nil {
+		t.Fatalf("repair deleted the surviving copy: %v", err)
+	}
+}
