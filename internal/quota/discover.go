@@ -71,10 +71,17 @@ func atomicWrite(p string, v any) error {
 	if e != nil {
 		return e
 	}
-	if e = os.MkdirAll(filepath.Dir(p), 0700); e != nil {
+	return atomicWriteBytes(p, b, ".quota-*")
+}
+
+// atomicWriteBytes replaces path with data through a private temporary file,
+// so an interrupted write cannot leave a half-written store behind. It keeps
+// the file's existing permissions and starts new ones private.
+func atomicWriteBytes(p string, data []byte, temp string) error {
+	if e := os.MkdirAll(filepath.Dir(p), 0700); e != nil {
 		return e
 	}
-	f, e := os.CreateTemp(filepath.Dir(p), ".quota-*")
+	f, e := os.CreateTemp(filepath.Dir(p), temp)
 	if e != nil {
 		return e
 	}
@@ -84,7 +91,7 @@ func atomicWrite(p string, v any) error {
 		mode = s.Mode().Perm()
 	}
 	if e = f.Chmod(mode); e == nil {
-		_, e = f.Write(b)
+		_, e = f.Write(data)
 	}
 	ce := f.Close()
 	if e != nil {
@@ -470,7 +477,8 @@ func Discover(allowKeychain bool) []Account {
 		}
 	}
 	if token, org := devinCLI(); token != "" && org != "" {
-		out = append(out, Account{"devin-cli", "devin", "Devin CLI", homePath(".local/share/devin/credentials.toml")})
+		cred, _ := devinCLIPaths()
+		out = append(out, Account{"devin-cli", "devin", "Devin CLI", devinCLISourcePrefix + cred})
 	}
 	for i, d := range loadStore().Devin {
 		label := d.Label
@@ -520,26 +528,6 @@ func MacOSMayHaveKeychainAccounts() bool {
 	return runtime.GOOS == "darwin" && (dirExists(homePath(".claude")) || dirExists(homePath(".gemini/antigravity")) || dirExists(homePath(".gemini/config")))
 }
 func dirExists(p string) bool { s, e := os.Stat(p); return e == nil && s.IsDir() }
-func devinCLI() (string, string) {
-	b, e := os.ReadFile(homePath(".local/share/devin/credentials.toml"))
-	if e != nil {
-		d, _ := os.UserConfigDir()
-		b, _ = os.ReadFile(filepath.Join(d, "devin/credentials.toml"))
-	}
-	token := ""
-	for _, l := range strings.Split(string(b), "\n") {
-		k, v, ok := strings.Cut(l, "=")
-		if ok && strings.TrimSpace(k) == "windsurf_api_key" {
-			token, _ = strconv.Unquote(strings.TrimSpace(v))
-		}
-	}
-	d, e := readDoc(homePath(".config/devin/config.json"))
-	if e != nil {
-		c, _ := os.UserConfigDir()
-		d, _ = readDoc(filepath.Join(c, "devin/config.json"))
-	}
-	return token, str(at(d, "devin", "org_id"))
-}
 func credentialIdentity(a Account) string {
 	if strings.HasPrefix(a.source, "stored:") {
 		i, _ := strconv.Atoi(strings.TrimPrefix(a.source, "stored:"))
@@ -548,9 +536,12 @@ func credentialIdentity(a Account) string {
 			return s.Devin[i].Cookie + s.Devin[i].Org
 		}
 	}
-	if a.Key == "devin-cli" {
-		t, o := devinCLI()
-		return t + o
+	// The CLI's files name no account, so its login is the token and org.
+	if strings.HasPrefix(a.source, devinCLISourcePrefix) {
+		if doc, err := devinCLIDoc(); err == nil {
+			return DevinAPIKey(doc) + "\x00" + DevinOrg(doc)
+		}
+		return ""
 	}
 	d, err := loadAccount(a)
 	if err != nil {
@@ -588,6 +579,10 @@ func loadAccount(a Account) (object, error) {
 	return d, e
 }
 func loadAccountSource(a Account) (object, string, error) {
+	if strings.HasPrefix(a.source, devinCLISourcePrefix) {
+		doc, err := devinCLIDoc()
+		return doc, a.source, err
+	}
 	if strings.HasPrefix(a.source, "keychain:") {
 		service := strings.TrimPrefix(a.source, "keychain:")
 		var d object
@@ -620,6 +615,9 @@ func loadAccountSource(a Account) (object, string, error) {
 // loadAccount, Antigravity's keychain value keeps its wrapper fields so a
 // write puts the same shape back.
 func (a Account) CredentialDoc() (object, error) {
+	if strings.HasPrefix(a.source, devinCLISourcePrefix) {
+		return devinCLIDoc()
+	}
 	if strings.HasPrefix(a.source, "keychain:") {
 		service := strings.TrimPrefix(a.source, "keychain:")
 		if a.Provider == "antigravity" {
@@ -641,6 +639,8 @@ func (a Account) CredentialKind() string {
 		return "keychain"
 	case strings.HasPrefix(a.source, "stored:"):
 		return "stored"
+	case strings.HasPrefix(a.source, devinCLISourcePrefix):
+		return "devin-cli"
 	case filepath.Ext(a.source) == ".vscdb":
 		return "vscdb"
 	default:
@@ -656,6 +656,11 @@ func (a Account) Writable() bool { return a.ReadOnlyReason() == "" }
 // write even though a file exists (Codex's keyring/auto store).
 func (a Account) ReadOnlyReason() string {
 	switch a.Provider {
+	case "devin":
+		if strings.HasPrefix(a.source, devinCLISourcePrefix) {
+			return ""
+		}
+		return "this Devin account is quota-only; add a Devin CLI account to switch"
 	case "claude", "codex", "antigravity", "grok":
 		if a.Provider == "antigravity" && a.CredentialKind() == "vscdb" {
 			// Antigravity's state database is the store this app reads and
@@ -762,6 +767,8 @@ func codexStoreReason() string {
 // WriteCredential replaces the account's live credential document.
 func (a Account) WriteCredential(d object) error {
 	switch {
+	case strings.HasPrefix(a.source, devinCLISourcePrefix):
+		return writeDevinCLI(d)
 	case strings.HasPrefix(a.source, "keychain:"):
 		return keyWriteDoc(a.Provider, strings.TrimPrefix(a.source, "keychain:"), d)
 	case strings.HasPrefix(a.source, "stored:"):

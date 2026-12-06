@@ -423,6 +423,35 @@ func (s *Store) ReconcileContext(ctx context.Context, live []quota.Account) ([]P
 			continue
 		}
 		if !accountDocument(a.Provider, doc) {
+			if a.Provider == "claude" && claudeBlankedDocument(doc) {
+				// Claude Code's Windows file store can blank both tokens
+				// after a failed refresh (anthropics/claude-code#91571):
+				// the scopes/subscription skeleton survives while the login
+				// is gone. There is exactly one Claude login per machine,
+				// and the skeleton keeps the expiry of the refresh token the
+				// saved profile was captured with, so the surviving record
+				// of that login is this account. Binding it keeps the live
+				// row on the profile instead of rendering the same email a
+				// second time; nothing is captured, because empty tokens
+				// must never overwrite the last real sign-in.
+				for _, p := range s.data.Profiles {
+					if p.Provider != "claude" || p.Hidden {
+						continue
+					}
+					if s.active[a.Provider] != p.ID {
+						s.active[a.Provider] = p.ID
+						changed = true
+					}
+					syncdiag.Log(accountCtx, "account_reconcile_decision", "identity_source", "blanked_store",
+						"match_reason", "blanked_single_login", "capture", "skipped", "matched", true,
+						"profile", diagnosticRef(p.ID), "active_changed", previous != s.active[a.Provider])
+					break
+				}
+				if s.active[a.Provider] == "" {
+					syncdiag.Log(accountCtx, "account_reconcile_skipped", "reason", "blanked_store_no_profile")
+				}
+				continue
+			}
 			syncdiag.Log(accountCtx, "account_reconcile_skipped", "reason", "not_switchable_document")
 			if a.Provider == "codex" {
 				delete(s.active, a.Provider)
@@ -454,8 +483,8 @@ func (s *Store) ReconcileContext(ctx context.Context, live []quota.Account) ([]P
 					doc["email"] = email
 					identitySource = "saved_tokens"
 				} else if a.Provider == "claude" {
-					if email := claudeProfileEmail(); s.claudeEmailAcceptableLocked(email, doc) {
-						doc["email"] = email
+					if info := claudeProfileOAuthAccount(); s.claudeEmailAcceptableLocked(str(info["emailAddress"]), doc) {
+						stampClaudeIdentity(doc, info)
 						identitySource = "claude_profile"
 					} else if strings.Contains(a.Label, "@") && s.claudeEmailAcceptableLocked(a.Label, doc) {
 						doc["email"] = a.Label
@@ -464,6 +493,21 @@ func (s *Store) ReconcileContext(ctx context.Context, live []quota.Account) ([]P
 				} else if a.Provider != "antigravity" && strings.Contains(a.Label, "@") {
 					doc["email"] = a.Label
 					identitySource = "agent_label"
+				}
+			}
+		}
+		// Email is not the whole identity: a document that already names
+		// the account can still be missing the organization and account
+		// keys (.credentials.json never carries them). Enriching from
+		// .claude.json here is what upgrades a bare-email stable key into
+		// the full email|org|account key instead of minting a duplicate
+		// profile. The staleness guard still applies: a crossed file must
+		// not graft another account's keys onto this login.
+		if a.Provider == "claude" {
+			id := credentialid.Of("claude", doc)
+			if id.Email != "" && (id.Stable == id.Email || obj(doc["oauthAccount"])["accountUuid"] == nil) {
+				if info := claudeProfileOAuthAccount(); s.claudeEmailAcceptableLocked(str(info["emailAddress"]), doc) {
+					stampClaudeIdentity(doc, info)
 				}
 			}
 		}
@@ -560,7 +604,7 @@ func (s *Store) ReconcileContext(ctx context.Context, live []quota.Account) ([]P
 			"tombstoned", tombstoned, "bound_record", bound != "",
 			"previous_profile", diagnosticRef(previous), "profile", diagnosticRef(id), "active_changed", previous != s.active[a.Provider])
 	}
-	for _, provider := range []string{"claude", "codex", "antigravity", "grok"} {
+	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok"} {
 		if s.hideLegacyDuplicatesLocked(provider) {
 			changed = true
 		}
@@ -643,13 +687,20 @@ func (s *Store) Switch(provider, id string, live quota.Account) error {
 		}
 	}
 	before, err := live.CredentialDoc()
+	// A Devin switch must create the CLI's first login even when nothing is
+	// signed in there yet. Every other store needs a live document to
+	// capture and to compare-and-swap against.
+	missingBefore := false
 	if err != nil {
-		return fmt.Errorf("read the current sign-in: %w", err)
+		if provider != "devin" || live.CredentialKind() != "devin-cli" {
+			return fmt.Errorf("read the current sign-in: %w", err)
+		}
+		before, missingBefore = map[string]any{}, true
 	}
 	beforeHash := docHash(before)
 	// An API-key mode or a signed-out store is not an account; do not
 	// capture it, but it is still a writable place to put the target.
-	if accountDocument(provider, before) {
+	if !missingBefore && accountDocument(provider, before) {
 		if _, err := s.upsertLocked(provider, before, live.CredentialKind(), beforeHash); err != nil {
 			return err
 		}
@@ -657,7 +708,7 @@ func (s *Store) Switch(provider, id string, live quota.Account) error {
 			return err
 		}
 	}
-	if s.active[provider] == id {
+	if s.active[provider] == id && !missingBefore {
 		return nil
 	}
 	// The capture above may have rewritten the target's file (a merge of
@@ -697,15 +748,17 @@ func (s *Store) Switch(provider, id string, live quota.Account) error {
 	}
 	// Compare-and-swap right before the write: the agent may have
 	// refreshed or another login may have replaced the document while the
-	// target was being read.
-	if current, err := live.CredentialDoc(); err != nil || docHash(current) != beforeHash {
-		_ = os.Remove(s.journalPath())
-		return errLiveChanged
+	// target was being read. With no prior login there is nothing to guard.
+	if !missingBefore {
+		if current, err := live.CredentialDoc(); err != nil || docHash(current) != beforeHash {
+			_ = os.Remove(s.journalPath())
+			return errLiveChanged
+		}
 	}
 	if err := live.WriteCredential(targetDoc); err != nil {
 		// Put the previous login back so a failed write does not leave a
 		// half-switched account. A failed restore keeps the journal.
-		if live.WriteCredential(before) == nil {
+		if missingBefore || live.WriteCredential(before) == nil {
 			_ = os.Remove(s.journalPath())
 		}
 		return fmt.Errorf("%w: %w", errWriteFailed, err)
@@ -903,8 +956,12 @@ func (s *Store) activeProfileLocked(provider string) *Profile {
 // identity claims is known to belong to a different login than the active
 // profile. The active profile naming its account makes the document a
 // leftover of another sign-in (see ReconcileContext); a profile without
-// identity cannot tell, and the capture keeps working as before.
+// identity cannot tell, and the capture keeps working as before. A store
+// that only changes when the user signs in has no leftovers to skip.
 func (s *Store) unattributableLocked(provider string, doc map[string]any) bool {
+	if exactLive(provider) {
+		return false
+	}
 	if id := credentialid.Of(provider, doc); id.Stable != "" || id.Email != "" {
 		return false
 	}
@@ -987,6 +1044,8 @@ func (s *Store) sameSavedLocked(p Profile, provider string, doc map[string]any) 
 
 func tokenPair(provider string, doc map[string]any) (access, refresh string) {
 	switch provider {
+	case "devin":
+		return quota.DevinAPIKey(doc), ""
 	case "claude":
 		c := obj(doc["claudeAiOauth"])
 		return str(c["accessToken"]), str(c["refreshToken"])
@@ -1003,11 +1062,8 @@ func tokenPair(provider string, doc map[string]any) (access, refresh string) {
 		}
 		return str(t["access_token"]), str(t["refresh_token"])
 	case "grok":
-		for _, v := range doc {
-			entry := obj(v)
-			if entry != nil && entry["refresh_token"] != nil {
-				return str(entry["key"]), str(entry["refresh_token"])
-			}
+		if _, entry := credentialid.GrokEntry(doc); entry != nil {
+			return str(entry["key"]), str(entry["refresh_token"])
 		}
 	}
 	return "", ""
@@ -1039,6 +1095,16 @@ func (s *Store) repairLocked() bool {
 		}
 		if stableUpgrade(p.StableID, id.Stable) {
 			p.StableID, changed = id.Stable, true
+		} else if id.Stable != "" && p.StableID != "" && id.Stable != p.StableID &&
+			id.Email != "" && strings.EqualFold(p.Email, id.Email) {
+			// The stored stable key disagrees with what the profile's own
+			// document yields today while the email agrees. That key never
+			// had evidence independent of this document — it was extracted
+			// from it — so a mismatch means the earlier extraction read the
+			// document wrong (grok's foreign cursor::session entry was
+			// picked by random map order). Trust the document. A crossed
+			// copy can't trip this: its email would be foreign too.
+			p.StableID, changed = id.Stable, true
 		}
 		if id.Email != "" && !strings.EqualFold(p.Email, id.Email) {
 			p.Email, changed = id.Email, true
@@ -1049,7 +1115,7 @@ func (s *Store) repairLocked() bool {
 			}
 		}
 	}
-	for _, provider := range []string{"claude", "codex", "antigravity", "grok"} {
+	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok"} {
 		if s.hideLegacyDuplicatesLocked(provider) {
 			changed = true
 		}
@@ -1060,7 +1126,7 @@ func (s *Store) repairLocked() bool {
 	if s.unsuppressSurvivorsLocked() {
 		changed = true
 	}
-	for _, provider := range []string{"claude", "codex", "antigravity", "grok"} {
+	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok"} {
 		s.flagCrossedCopiesLocked(provider)
 	}
 	return changed
@@ -1215,6 +1281,38 @@ func sameSavedTokens(provider string, a, b map[string]any) bool {
 	return (access != "" && access == otherAccess) || (refresh != "" && refresh == otherRefresh)
 }
 
+// exactLive names providers whose sign-in store changes only when the user
+// signs in or this app switches: a token no saved copy holds is a new
+// login, so it becomes an account of its own and the one in use. Elsewhere a
+// client shutting down can write its previous sign-in back over a finished
+// switch, so an unidentified login is filed under the active profile instead.
+func exactLive(provider string) bool { return provider == "devin" }
+
+// devinNaming is what the CLI's files do not keep about a login.
+var devinNaming = []string{"account_id", "email", "name", "plan"}
+
+// withSavedNaming puts back the naming a live Devin document lacks. The CLI
+// stores only the sign-in, and every refresh files what it reads back into
+// the saved copy. Left as read, the copy of a named account shrinks to the
+// bare token and no longer matches its own record, so switching to that
+// account is refused as a different one.
+func (s *Store) withSavedNaming(p Profile, doc map[string]any) (map[string]any, string) {
+	saved, err := s.readCredential(p)
+	if err != nil {
+		return doc, docHash(doc)
+	}
+	out := make(map[string]any, len(doc)+len(devinNaming))
+	for key, value := range doc {
+		out[key] = value
+	}
+	for _, key := range devinNaming {
+		if value, ok := saved[key].(string); ok && value != "" && out[key] == nil {
+			out[key] = value
+		}
+	}
+	return out, docHash(out)
+}
+
 func (s *Store) upsertLocked(provider string, doc map[string]any, kind, hash string) (Profile, error) {
 	id := credentialid.Of(provider, doc)
 	pid := profileID(provider, id, doc, hash)
@@ -1241,11 +1339,14 @@ func (s *Store) upsertLocked(provider string, doc map[string]any, kind, hash str
 		// replace the saved sign-in of a named account, and a named one
 		// must not file itself under a differently named profile. Either
 		// merge replaced the account the user just switched to.
-		sameActive := !sameID && !sameStable && !sameTokens && !sameEmail && s.active[provider] == p.ID &&
+		sameActive := !exactLive(provider) && !sameID && !sameStable && !sameTokens && !sameEmail && s.active[provider] == p.ID &&
 			sameAccountClaims(id, *p) &&
 			(id.Stable == "" || p.StableID == "" || (!strings.Contains(id.Stable, "|") && strings.HasPrefix(p.StableID, id.Stable+"|")))
 		if !sameID && !sameStable && !sameTokens && !sameEmail && !sameActive {
 			continue
+		}
+		if exactLive(provider) {
+			doc, hash = s.withSavedNaming(*p, doc)
 		}
 		p.Kind = kind
 		if p.Credentials != hash {
@@ -1320,7 +1421,11 @@ func (s *Store) matchReasonLocked(provider string, doc map[string]any, hash stri
 		// An unprovable login keeps the previous attribution: a dying client
 		// can write a stale sign-in back over a finished switch, and clearing
 		// the active record on that write loses which account was switched
-		// to.
+		// to. Where the store has no stale writes, an unknown token is simply
+		// the account captured above.
+		if exactLive(provider) {
+			return "", "unmatched"
+		}
 		return s.active[provider], "previous_active_unverified"
 	}
 	if !strings.Contains(id.Stable, "|") {
@@ -1442,7 +1547,18 @@ func (s *Store) claudeEmailAcceptableLocked(email string, doc map[string]any) bo
 	// Switching Claude in this app rewrites .credentials.json without
 	// touching ~/.claude.json, which keeps the previous account's
 	// oauthAccount until Claude Code updates it. Never attribute that
-	// leftover email to a different saved copy's tokens.
+	// leftover email to a different saved copy's tokens. The strongest
+	// witness is the active marker itself: when the profile this app just
+	// switched in still holds these tokens, the file is stale by
+	// construction, and grafting its identity onto them would merge two
+	// accounts into one.
+	if activeID := s.active["claude"]; activeID != "" {
+		for _, p := range s.data.Profiles {
+			if p.Provider == "claude" && p.ID == activeID && p.Email != "" && s.sameSavedLocked(p, "claude", doc) {
+				return strings.EqualFold(p.Email, email)
+			}
+		}
+	}
 	hasNamedOwner := false
 	hasUnnamedTokenMatch := false
 	for _, p := range s.data.Profiles {
@@ -1460,29 +1576,88 @@ func (s *Store) claudeEmailAcceptableLocked(email string, doc map[string]any) bo
 }
 
 func claudeProfileEmail() string {
+	return str(claudeProfileOAuthAccount()["emailAddress"])
+}
+
+// claudeProfileOAuthAccount reads the identity object .claude.json holds for
+// the signed-in account, trimmed to the identity fields. The object can be
+// stale after an app-driven switch (that path rewrites .credentials.json
+// without touching .claude.json), so callers must gate it through
+// claudeEmailAcceptableLocked before trusting any of it.
+func claudeProfileOAuthAccount() map[string]any {
 	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		return claudeJSONEmail(filepath.Join(dir, ".claude.json"))
+		return claudeJSONOAuthAccount(filepath.Join(dir, ".claude.json"))
 	}
 	home := homeDir()
 	if home == "" {
-		return ""
+		return nil
 	}
-	if email := claudeJSONEmail(filepath.Join(home, ".claude.json")); email != "" {
-		return email
+	if info := claudeJSONOAuthAccount(filepath.Join(home, ".claude.json")); info != nil {
+		return info
 	}
-	return claudeJSONEmail(filepath.Join(home, ".claude", ".claude.json"))
+	return claudeJSONOAuthAccount(filepath.Join(home, ".claude", ".claude.json"))
 }
 
-func claudeJSONEmail(path string) string {
+// claudeJSONOAuthAccount trims oauthAccount to its identity fields: the
+// object carries mutable state (billing flags, rate-limit tiers, fetch
+// timestamps) that must never end up in a credential copy, since docHash
+// would churn on every agent refresh.
+func claudeJSONOAuthAccount(path string) map[string]any {
 	b, err := os.ReadFile(path)
 	if err != nil {
-		return ""
+		return nil
 	}
 	var doc map[string]any
 	if json.Unmarshal(b, &doc) != nil {
-		return ""
+		return nil
 	}
-	return str(nested(doc, "oauthAccount", "emailAddress"))
+	raw, ok := doc["oauthAccount"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	info := map[string]any{}
+	for _, key := range []string{"emailAddress", "accountUuid", "organizationUuid"} {
+		if v := str(raw[key]); v != "" {
+			info[key] = v
+		}
+	}
+	if len(info) == 0 {
+		return nil
+	}
+	return info
+}
+
+func claudeJSONEmail(path string) string {
+	return str(claudeJSONOAuthAccount(path)["emailAddress"])
+}
+
+// stampClaudeIdentity folds a trimmed oauthAccount into a credential copy.
+// Fields already attested inside the document win over the file; the file is
+// a hint, not evidence. The flat email is kept for readers that predate the
+// object.
+func stampClaudeIdentity(doc, info map[string]any) {
+	if len(info) == 0 {
+		return
+	}
+	target := obj(doc["oauthAccount"])
+	if target == nil {
+		target = map[string]any{}
+	}
+	for _, key := range []string{"emailAddress", "accountUuid", "organizationUuid"} {
+		if str(target[key]) == "" {
+			if v := str(info[key]); v != "" {
+				target[key] = v
+			}
+		}
+	}
+	if len(target) > 0 {
+		doc["oauthAccount"] = target
+	}
+	if str(doc["email"]) == "" {
+		if email := str(target["emailAddress"]); email != "" {
+			doc["email"] = email
+		}
+	}
 }
 
 func profileLabel(provider string, id credentialid.Identity, pid string) string {
@@ -1499,6 +1674,11 @@ func profileLabel(provider string, id credentialid.Identity, pid string) string 
 
 func accountDocument(provider string, doc map[string]any) bool {
 	switch provider {
+	case "devin":
+		// Only an API/session token with an organization ID can be put into
+		// the CLI. The web-cookie records some users still hold answer quota
+		// queries from their own card and are never saved here.
+		return quota.DevinCLIAccount(doc)
 	case "codex":
 		if str(doc["auth_mode"]) == "apikey" {
 			return false
@@ -1518,13 +1698,29 @@ func accountDocument(provider string, doc map[string]any) bool {
 		}
 		return str(tokens["access_token"]) != "" || str(tokens["refresh_token"]) != ""
 	case "grok":
-		for _, v := range doc {
-			if entry := obj(v); entry != nil && entry["refresh_token"] != nil {
-				return true
-			}
-		}
+		_, entry := credentialid.GrokEntry(doc)
+		return entry != nil
 	}
 	return false
+}
+
+// claudeBlankedDocument recognizes the skeleton a failed refresh leaves in
+// Claude Code's file store: both tokens empty while the login metadata
+// survives. It is evidence of a login that broke, never of a sign-out —
+// /logout removes the file instead of blanking it — so the empty strings
+// must be present in the file, not merely absent.
+func claudeBlankedDocument(doc map[string]any) bool {
+	c := obj(doc["claudeAiOauth"])
+	if c == nil {
+		return false
+	}
+	at, hasAccess := c["accessToken"].(string)
+	rt, hasRefresh := c["refreshToken"].(string)
+	if !hasAccess || !hasRefresh || at != "" || rt != "" {
+		return false
+	}
+	scopes, _ := c["scopes"].([]any)
+	return len(scopes) > 0 || str(c["subscriptionType"]) != ""
 }
 
 // stableUpgrade reports whether next names the account more precisely than
@@ -1550,7 +1746,7 @@ func docHash(doc map[string]any) string {
 
 func supported(provider string) bool {
 	switch provider {
-	case "claude", "codex", "antigravity", "grok":
+	case "devin", "claude", "codex", "antigravity", "grok":
 		return true
 	}
 	return false
@@ -1568,6 +1764,9 @@ func writable(p Profile) (bool, string) {
 // names the account itself, so the read-back comparison there covers just the
 // tokens; everywhere else a written document reads back unchanged.
 func readBackHash(provider, kind string, doc map[string]any) string {
+	if provider == "devin" && kind == "devin-cli" {
+		return docHash(map[string]any{"windsurf_api_key": quota.DevinAPIKey(doc), "org_id": quota.DevinOrg(doc)})
+	}
 	if provider == "antigravity" && kind == "vscdb" {
 		token := obj(doc["token"])
 		if token == nil {
@@ -1586,7 +1785,7 @@ func readBackHash(provider, kind string, doc map[string]any) string {
 }
 
 func sortProfiles(p []Profile) {
-	order := map[string]int{"claude": 0, "codex": 1, "antigravity": 2, "grok": 3}
+	order := map[string]int{"devin": 0, "claude": 1, "codex": 2, "antigravity": 3, "grok": 4}
 	sort.SliceStable(p, func(i, j int) bool {
 		if p[i].Provider != p[j].Provider {
 			return order[p[i].Provider] < order[p[j].Provider]

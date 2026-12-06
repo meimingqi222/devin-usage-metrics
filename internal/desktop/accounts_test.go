@@ -96,13 +96,17 @@ func TestDedicatedAddBackupModalAndCleanManager(t *testing.T) {
 	}
 	capture(t, tt, "go-backup-modal-zh")
 
-	// 2. Devin does not support switching, so it must not open an add modal.
+	// 2. Devin now supports the same isolated add/switch flow, using the
+	// official authorization code page or a token/JSON import.
 	a.accountUI.add = ""
 	a.openAddAccount("devin")
 	tt.Frame()
-	if tt.HasText("添加 Devin 账号") {
-		t.Fatalf("Devin add modal must not open: %q", tt.Texts())
+	for _, text := range []string{"添加 Devin 账号", "授权码", "Token / JSON", "添加 Devin 账号"} {
+		if !tt.HasText(text) {
+			t.Fatalf("Devin add modal missing %q: %q", text, tt.Texts())
+		}
 	}
+	capture(t, tt, "go-devin-add-modal-zh")
 
 	// 3. Open Accounts manager in Chinese
 	a.accountUI.add = ""
@@ -114,6 +118,34 @@ func TestDedicatedAddBackupModalAndCleanManager(t *testing.T) {
 		}
 	}
 	capture(t, tt, "go-accounts-manager-zh")
+}
+
+func TestDevinAccountManagerImport(t *testing.T) {
+	a := accountFixture(t)
+	a.lang = "zh"
+	a.screen = "accounts"
+	tt := ui.NewTester(a.View, 1240, 780)
+	tt.SetScale(2)
+	if !tt.HasText("Devin") || !tt.HasText("添加 Devin 账号") {
+		t.Fatalf("Devin manager section missing: %q", tt.Texts())
+	}
+	a.openAddAccount("devin")
+	tt.Frame()
+	click(t, tt, "Token / JSON")
+	a.accountUI.devinInput = `[{"github_access_token":"devin-session-token$imported","devin_org_id":"org-imported","github_email":"imported@example.com","devin_account_id":"account-imported"}]`
+	tt.Frame()
+	click(t, tt, "导入 Devin 账号")
+	deadline := time.Now().Add(3 * time.Second)
+	for a.busy["devin-add"] && time.Now().Before(deadline) {
+		tt.Frame()
+		time.Sleep(time.Millisecond)
+	}
+	if a.busy["devin-add"] {
+		t.Fatal("Devin import did not finish")
+	}
+	if a.accountUI.devinErr || !tt.HasText("imported@example.com") {
+		t.Fatalf("Devin import failed: err=%v msg=%q texts=%q", a.accountUI.devinErr, a.accountUI.devinMessage, tt.Texts())
+	}
 }
 
 func TestTrayAccountSwitcher(t *testing.T) {
@@ -217,6 +249,55 @@ func TestAccountSwitchFromMenuWritesLive(t *testing.T) {
 	}
 	if work.ID == "" {
 		t.Fatal("work profile missing")
+	}
+}
+
+// Devin's switch must not require a live CLI login first: the button creates
+// both the CLI files and (when installed) the desktop sign-in. This is the
+// "please sign in to this agent first" regression.
+func TestDevinSwitchWithoutLiveCLIAccount(t *testing.T) {
+	a := fixture(t)
+	if err := a.accountStore.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	doc := accounts.NormalizeDevinDocument(map[string]any{
+		"windsurf_api_key": "devin-session-token$first",
+		"org_id":           "org-first",
+		"email":            "first@example.com",
+		"account_id":       "account-first",
+	})
+	profile, err := a.accountStore.Add("devin", doc, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.profiles = a.accountStore.List()
+	a.accounts = nil // no live Devin CLI account was discovered
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel() // the post-switch quota refresh must not reach the network
+	a.ctx = ctx
+	a.startSwitch("devin", profile.ID, false)
+	deadline := time.Now().Add(5 * time.Second)
+	for a.accountUI.switching["devin"] && time.Now().Before(deadline) {
+		a.drain()
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.accountUI.switching["devin"] {
+		t.Fatalf("Devin switch did not finish: %+v", a.accountUI.message)
+	}
+	credPath := filepath.Join(os.Getenv("HOME"), ".local/share/devin/credentials.toml")
+	if _, err := os.Stat(credPath); err != nil {
+		base, err := os.UserConfigDir()
+		if err != nil {
+			t.Fatal(err)
+		}
+		credPath = filepath.Join(base, "devin", "credentials.toml")
+	}
+	cred, err := os.ReadFile(credPath)
+	if err != nil || !strings.Contains(string(cred), "devin-session-token$first") {
+		t.Fatalf("Devin CLI login was not written: %q %v", cred, err)
+	}
+	if msg := a.accountUI.message["devin"]; msg.err {
+		t.Fatalf("Devin switch reported an error: %s", msg.text)
 	}
 }
 

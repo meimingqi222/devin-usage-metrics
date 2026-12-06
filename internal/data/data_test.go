@@ -24,7 +24,7 @@ func env(t testing.TB) string {
 	t.Setenv("USERPROFILE", h)
 	t.Setenv("APPDATA", filepath.Join(h, ".local/share"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(h, "cache"))
-	for k, v := range map[string]string{"HOME": h, "XDG_CONFIG_HOME": filepath.Join(h, "config"), "XDG_CACHE_HOME": filepath.Join(h, "cache"), "XDG_DATA_HOME": filepath.Join(h, ".local/share"), "CODEX_HOME": filepath.Join(h, ".codex"), "WORKBUDDY_CONFIG_DIR": "", "WORKBUDDY_DIR": "", "CODEBUDDY_CONFIG_DIR": "", "PI_CONFIG_DIR": "", "PI_CODING_AGENT_DIR": ""} {
+	for k, v := range map[string]string{"HOME": h, "XDG_CONFIG_HOME": filepath.Join(h, "config"), "XDG_CACHE_HOME": filepath.Join(h, "cache"), "XDG_DATA_HOME": filepath.Join(h, ".local/share"), "CODEX_HOME": filepath.Join(h, ".codex"), "WORKBUDDY_CONFIG_DIR": "", "WORKBUDDY_DIR": "", "CODEBUDDY_CONFIG_DIR": "", "PI_CONFIG_DIR": "", "PI_CODING_AGENT_DIR": "", "STEPCODE_HOME": ""} {
 		t.Setenv(k, v)
 	}
 	return h
@@ -126,6 +126,48 @@ func TestWorkBuddyAliasesAndZeroPrecedence(t *testing.T) {
 		t.Fatalf("wrong aliases %+v", r)
 	}
 }
+func TestStepCodeSessionUsageAndReload(t *testing.T) {
+	h := env(t)
+	lines := strings.Join([]string{
+		`{"type":"session","version":3,"id":"step-session","timestamp":"2026-12-05T06:59:42.250Z","cwd":"/project"}`,
+		`{"type":"model_change","id":"model-1","timestamp":"2026-12-05T06:59:42.368Z","provider":"stepfun","modelId":"step-3.5-flash"}`,
+		`{"type":"thinking_level_change","id":"thinking-1","timestamp":"2026-12-05T06:59:42.368Z","thinkingLevel":"high"}`,
+		`{"type":"message","id":"user-1","timestamp":"2026-12-05T06:59:43Z","message":{"role":"user","content":[{"type":"text","text":"Implement the importer"}],"timestamp":1764931183000}}`,
+		`{"type":"message","id":"assistant-1","timestamp":"2026-12-05T06:59:44Z","message":{"role":"assistant","provider":"stepfun","model":"step-3.5-flash","usage":{"input":10,"output":4,"cacheRead":20,"cacheWrite":6,"totalTokens":40,"cost":{"total":0.25}},"timestamp":1764931184000}}`,
+		`{"type":"session_info","id":"info-1","timestamp":"2026-12-05T06:59:45Z","name":"Step Code importer"}`,
+	}, "\n") + "\n"
+	write(t, h, ".stepcode/agent/sessions/project/2026-12-05T06-59-42-250Z_step-session.jsonl", lines)
+	d := data.Load(model.StepCode, 0, 2000000000, true)
+	check(t, d, 1)
+	s := d.Sessions[0]
+	if s.Key != "step-code/step-session" || s.Title != "Step Code importer" || s.WorkingDirectory != "/project" || s.SelectedModel != "stepfun/step-3.5-flash" || s.AgentMode != "high" || s.AgentMessages != 1 {
+		t.Fatalf("wrong session: %+v", s)
+	}
+	r := d.Turns[0]
+	if r.SessionKey != s.Key || r.Model != "stepfun/step-3.5-flash" || r.InputTokens != 10 || r.OutputTokens != 4 || r.CacheReadTokens != 20 || r.CacheCreationTokens != 6 || r.RecordedCost == nil || *r.RecordedCost != 0.25 {
+		t.Fatalf("wrong turn: %+v", r)
+	}
+	again := data.Reload(model.StepCode, 0, 2000000000)
+	check(t, again, 1)
+	if len(again.Sessions) != 1 || again.Sessions[0].TotalTokens() != s.TotalTokens() {
+		t.Fatalf("reload duplicated usage: %+v", again)
+	}
+}
+
+func TestStepCodeCustomHome(t *testing.T) {
+	h := env(t)
+	custom := filepath.Join(h, "custom-stepcode")
+	t.Setenv("STEPCODE_HOME", custom)
+	write(t, h, "custom-stepcode/agent/sessions/project/s.jsonl", `{"type":"session","id":"custom","timestamp":100}
+{"type":"message","timestamp":101,"message":{"role":"assistant","provider":"p","model":"m","usage":{"input":1,"output":2,"cacheRead":3,"cacheWrite":4,"cost":{"total":0}}}}
+`)
+	d := data.Load(model.StepCode, 0, 200, true)
+	check(t, d, 1)
+	if d.Sessions[0].Key != "step-code/custom" || d.Turns[0].RecordedCost == nil || *d.Turns[0].RecordedCost != 0 {
+		t.Fatal(d)
+	}
+}
+
 func TestPiAndGrokRecordedCost(t *testing.T) {
 	h := env(t)
 	write(t, h, ".pi/agent/sessions/s.jsonl", `{"type":"session","id":"s","timestamp":90,"cwd":"/p"}

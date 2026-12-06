@@ -53,9 +53,14 @@ type accountUIState struct {
 	loginStatus     string
 	loginURL        string
 	loginCancel     context.CancelFunc
+	// Devin uses the official authorization-code page rather than an agent
+	// CLI login. Token/JSON import also accepts cockpit-tools exports.
+	devinMode, devinURL, devinCode, devinInput, devinOrg, devinEmail, devinPassword string
+	devinMessage                                                                    string
+	devinErr                                                                        bool
 }
 
-var accountProviders = []string{"claude", "codex", "antigravity", "grok"}
+var accountProviders = []string{"devin", "claude", "codex", "antigravity", "grok"}
 
 func (a *App) profilesFor(provider string) []accounts.Profile {
 	var out []accounts.Profile
@@ -111,6 +116,19 @@ func (a *App) liveAccount(provider string) (quota.Account, bool) {
 	return quota.Account{}, false
 }
 
+// switchSource is the store a switch writes to. Devin keeps its CLI login in
+// files that a switch can create, so a missing live CLI account must not
+// block switching; every other provider needs a login to capture first.
+func (a *App) switchSource(provider string) (quota.Account, bool) {
+	if live, ok := a.liveAccount(provider); ok {
+		return live, true
+	}
+	if provider == "devin" {
+		return quota.DevinCLIStoreAccount(), true
+	}
+	return quota.Account{}, false
+}
+
 func (a *App) setAccountMessage(provider, text string, err bool) {
 	if a.accountUI.message == nil {
 		a.accountUI.message = map[string]accountMessage{}
@@ -142,7 +160,7 @@ func (a *App) accountsOpen() bool { return a.screen == "accounts" }
 
 func switchableProvider(provider string) bool {
 	switch provider {
-	case "claude", "codex", "antigravity", "grok":
+	case "devin", "claude", "codex", "antigravity", "grok":
 		return true
 	}
 	return false
@@ -153,12 +171,17 @@ func (a *App) openAddAccount(provider string) {
 		return
 	}
 	a.accountUI.add = provider
+	if provider == "devin" {
+		a.accountUI.devinMode = "oauth"
+		a.accountUI.devinURL = accounts.DevinSignInURL()
+		a.accountUI.devinMessage, a.accountUI.devinErr = "", false
+	}
 }
 
 // switchAccount is the explicit "Switch to this account" button. Antigravity
-// still confirms because the switch may restart the client.
+// and Devin confirm because the switch may restart the client.
 func (a *App) switchAccount(provider, id string) {
-	a.startSwitch(provider, id, provider == "antigravity")
+	a.startSwitch(provider, id, provider == "antigravity" || provider == "devin")
 }
 
 // requestSwitch is a click on an account name in a menu. Elsewhere a click on
@@ -169,7 +192,7 @@ func (a *App) requestSwitch(provider, id string) {
 }
 
 func (a *App) startSwitch(provider, id string, confirm bool) {
-	live, ok := a.liveAccount(provider)
+	live, ok := a.switchSource(provider)
 	if !ok {
 		a.setAccountMessage(provider, a.t("Sign in to this agent first; no live account was detected.", "请先在该 Agent 中登录，目前未检测到可用账号。"), true)
 		return
@@ -201,6 +224,8 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 	a.accountUI.menuOpen = false
 	if provider == "antigravity" {
 		a.setAccountMessage(provider, a.t("Switching Antigravity and reconnecting its language service…", "正在切换 Antigravity 并重连语言服务…"), false)
+	} else if provider == "devin" {
+		a.setAccountMessage(provider, a.t("Switching Devin CLI and desktop sign-in…", "正在切换 Devin CLI 与桌面端登录…"), false)
 	}
 	a.work("switch/"+provider, func() func() {
 		ctx := accountDiagnosticContext(a.ctx, "account_switch")
@@ -212,6 +237,13 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 			// Quitting, restarting and waiting for the client to come back
 			// must all fit: the switch worker waits up to 15s for the
 			// language service and again for the client itself.
+			ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
+			defer cancel()
+			ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "operation", "account_switch", "provider", provider)
+			err = a.accountStore.SwitchApp(ctx, provider, id, live)
+		} else if provider == "devin" {
+			// Devin's switch refreshes auth1, closes the IDE and restarts it,
+			// so give the whole flow the same generous budget.
 			ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 			defer cancel()
 			ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "operation", "account_switch", "provider", provider)
@@ -263,6 +295,12 @@ func (a *App) switchError(err error) string {
 		{"not a switchable account", "这个记录不是可切换的账号，请重新登录。"},
 		{"account switching is off", "账号切换未启用。"},
 		{"sign-in switched, but reopening Antigravity failed", "账号已切换，但重新打开 Antigravity 失败，请手动打开。"},
+		{"Devin config.json is unreadable", "Devin CLI 的 config.json 无法解析，登录未被更改。请检查该文件后重试。"},
+		{"Devin config.json has an unexpected devin section", "Devin CLI 的 config.json 中 devin 一节不是对象，登录未被更改。请检查该文件后重试。"},
+		{"refresh the Devin session token", "Devin 会话令牌刷新失败，未做任何切换。请检查网络后重试。"},
+		{"the CLI was switched; writing the IDE sign-in failed", "CLI 已切换，但写入 Devin IDE 登录失败。请关闭 IDE 后重试切换。"},
+		{"the CLI was switched; the IDE sign-in was not", "CLI 已切换，但 Devin IDE 无法关闭，IDE 登录未变。请手动关闭 IDE 后重试。"},
+		{"the Devin IDE is still running", "Devin IDE 仍在运行，请先关闭它再切换。"},
 	}
 	if a.lang != "zh" {
 		return msg
@@ -312,10 +350,14 @@ func (a *App) accountsConfirm(c *ui.Context) {
 		text = fmt.Sprintf(a.t(
 			"Switch to %s? Antigravity usually stays open and only reconnects its language service; if that fails it restarts. Save any work first.",
 			"切换到 %s？Antigravity 通常保持打开，只重连语言服务；失败时会自动重启。请先保存工作。"), a.accountUI.confirmWho)
+	} else if provider == "devin" {
+		text = fmt.Sprintf(a.t(
+			"Switch to %s? This writes both the Devin CLI login and the Devin desktop IDE sign-in; a running IDE is closed and reopened. Save any work first.",
+			"切换到 %s？这会同时写入 Devin CLI 登录和 Devin 桌面端登录；正在运行的 IDE 会关闭并重新打开。请先保存工作。"), a.accountUI.confirmWho)
 	}
 	title := fmt.Sprintf(a.t("Switch %s account", "切换 %s 账号"), providerTitle(provider))
 	if ui.AlertDialog(c, &a.accountUI.confirmOpen, title, text, a.t("Cancel", "取消"), a.t("Switch", "切换")) == 1 {
-		if live, ok := a.liveAccount(provider); ok {
+		if live, ok := a.switchSource(provider); ok {
 			a.switchAccountNow(provider, a.accountUI.confirmID, live)
 		}
 	}
@@ -405,7 +447,7 @@ func (a *App) accountMenu(c *ui.Context, panel ui.Element, ar accountResult, com
 		if switchableProvider(ar.account.Provider) && menuButton(c, "+ "+a.t("Add account…", "添加账号…"), compact).Clicked() {
 			a.accountUI.menuOpen = false
 			a.openAccounts()
-			a.accountUI.add = ar.account.Provider
+			a.openAddAccount(ar.account.Provider)
 		}
 		if menuButton(c, a.t("Manage accounts…", "管理账号…"), compact).Clicked() {
 			a.accountUI.menuOpen = false
@@ -837,6 +879,8 @@ func (a *App) accountSection(c *ui.Context, provider string) {
 				apiKey := strings.Contains(reason, "API-key mode")
 				if apiKey {
 					reason = a.t("Codex is in API-key mode; there is no account to switch", "当前为 API Key 直连模式，无需切换账号")
+				} else if strings.Contains(reason, "quota-only") {
+					reason = a.t("This Devin card signs in with a web cookie and can only query quota. Sign in to the Devin CLI to switch accounts.", "这张 Devin 卡片使用网页 Cookie 登录，只能查询配额。登录 Devin CLI 后即可切换账号。")
 				}
 				ui.Row(c).Padding(10, 14).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(faint(t).Alpha(.6))
@@ -979,7 +1023,11 @@ func (a *App) addAccountDialog(c *ui.Context) {
 	open := true
 	ui.DialogBase(c.Key("dialog/add/"+provider), &open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, .6))
-		panel.Width(440).Padding(18, 20).Gap(14).Radius(8).Background(t.Surface).Border(1, strongBorder).Shadow(0, 8, 24, 0, ui.Hex("#000000").Alpha(.5))
+		width := float32(440)
+		if provider == "devin" {
+			width = 520
+		}
+		panel.Width(width).Padding(18, 20).Gap(14).Radius(8).Background(t.Surface).Border(1, strongBorder).Shadow(0, 8, 24, 0, ui.Hex("#000000").Alpha(.5))
 
 		// 1. Header
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
@@ -1004,6 +1052,11 @@ func (a *App) addAccountDialog(c *ui.Context) {
 				a.accountUI.add = ""
 			}
 		})
+
+		if provider == "devin" {
+			a.devinAddAccountForm(c)
+			return
+		}
 
 		// 2. Explanatory notice banner
 		ui.Column(c).Padding(10, 12).Radius(5).Background(ui.Hex("#10131c")).Border(1, t.Border).Children(func() {

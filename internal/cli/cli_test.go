@@ -20,7 +20,7 @@ func setup(t *testing.T) string {
 	t.Setenv("USERPROFILE", h)
 	t.Setenv("APPDATA", filepath.Join(h, "config"))
 	t.Setenv("LOCALAPPDATA", filepath.Join(h, "cache"))
-	for k, v := range map[string]string{"HOME": h, "XDG_CONFIG_HOME": filepath.Join(h, "config"), "XDG_CACHE_HOME": filepath.Join(h, "cache"), "XDG_DATA_HOME": filepath.Join(h, "data"), "DEVIN_USAGE_DISABLE_MODELS_FETCH": "1", "PI_CONFIG_DIR": "", "PI_CODING_AGENT_DIR": ""} {
+	for k, v := range map[string]string{"HOME": h, "XDG_CONFIG_HOME": filepath.Join(h, "config"), "XDG_CACHE_HOME": filepath.Join(h, "cache"), "XDG_DATA_HOME": filepath.Join(h, "data"), "DEVIN_USAGE_DISABLE_MODELS_FETCH": "1", "PI_CONFIG_DIR": "", "PI_CODING_AGENT_DIR": "", "STEPCODE_HOME": ""} {
 		t.Setenv(k, v)
 	}
 	return h
@@ -92,7 +92,7 @@ func TestRunValidationAndHelp(t *testing.T) {
 	if e := cli.Run([]string{"--cli", "--help"}, &out, io.Discard); e != nil || !strings.Contains(out.String(), "--by-agent") {
 		t.Fatal(e, out.String())
 	}
-	for _, a := range []string{"all", "open_code", "pi-agent", "codebuddy", "mimo", "grok-build", "z-code"} {
+	for _, a := range []string{"all", "open_code", "pi-agent", "codebuddy", "mimo", "grok-build", "z-code", "step-code", "stepcode"} {
 		if e := cli.Run([]string{"--agent", a, "--since", "20260830", "--until", "20260830"}, io.Discard, io.Discard); e != nil {
 			t.Fatal(a, e)
 		}

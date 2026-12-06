@@ -1,6 +1,10 @@
 # 账号导入、导出与加密同步
 
-支持应用中已保存的 Claude Code、Codex、Antigravity 和 Grok 备用账号。导出不扫描其他应用的凭证目录，也不包含 GitHub 同步登录。
+支持应用中已保存的 Devin、Claude Code、Codex、Antigravity 和 Grok 备用账号。导出不扫描其他应用的凭证目录，也不包含 GitHub 同步登录。
+
+Devin 账号可在「实时配额 → 账号 → 添加 Devin 账号」中通过官方授权码添加，也可粘贴 Token 或 JSON 导入；JSON 兼容 cockpit-tools 的 Windsurf 账号导出。导入只保存独立副本，不会切换当前 Devin 登录。同一组织下的多个账号各自独立，互不覆盖。粘贴 `devin-session-token$` 时会向 Devin 查询该会话归属的邮箱，用作账号名称；查询不到的账号显示为「Devin（短 ID）」，可以重命名，并因为没有稳定身份而不参与同步。切换时同时更新 Devin CLI 的 `credentials.toml`、`config.json` 组织 ID 和桌面 IDE；CLI 文件中的其他配置会保留（`config.json` 会按两空格缩进重新排版）。只有网页 Cookie、没有 API/Session Token 的旧记录仍只用于配额查询，不能切换。
+
+桌面 IDE 切换：所有带可用 API/Session Token 的账号都会切换 CLI 和 Devin 桌面 IDE。IDE 的本地访问凭证是会话令牌，切换会重写加密状态库（`User/globalStorage/state.vscdb`），并关闭再重新打开 IDE（仅当 IDE 本来在运行）。携带 auth1 长期凭证的账号会先通过 auth1 链路刷新会话令牌；仅导入授权码或 Session Token 的账号直接使用已保存的会话令牌，不需要 auth1。刷新失败时若已保存会话令牌会降级使用，不会阻止两端切换。添加 auth1 账号过程中会向 Devin 服务发起令牌交换、身份查询与 IDE 令牌注册请求。
 
 ## 本地备份和迁移
 
@@ -29,7 +33,7 @@
 
 ### 账号变化怎样同步
 
-- 新增账号会出现在其他设备。没有邮箱 / accountUuid / sub 等稳定身份的凭证只留在本机，不进入同步，避免 token 刷新被当成新账号。
+- 新增账号会出现在其他设备。没有邮箱 / accountUuid / sub 等稳定身份的凭证（包括未查到邮箱的 Devin 账号）只留在本机，不进入同步，避免 token 刷新被当成新账号。
 - 改名和更新的备用凭证会同步；名称修改与凭证刷新分别比较修改时间，不相互覆盖。凭证时间只在文档字节变化时前进，单纯改文件 mtime 不会让旧 token 赢过远端。
 - 缺席不是删除：本地有、并集没有、且没有删除记录时，当作新账号合并上去，不会因为某台设备还没见过它就删掉。
 - 删除保存的账号会同步到其他设备。删除记录随密文一同同步，防止离线设备再次上线后把旧账号加回来。用户再次登录或导入同一身份时，新的凭证时间赢过旧删除记录，账号会保留。

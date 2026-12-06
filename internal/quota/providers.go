@@ -13,21 +13,14 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/meimingqi222/devin-usage-metrics/internal/credentialid"
 )
 
+// grokEntry delegates to the shared selection: one deterministic entry, and
+// never a foreign cursor::session object carrying the same token shape.
 func grokEntry(d object) (string, object) {
-	keys := make([]string, 0, len(d))
-	for k := range d {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		v := obj(d[k])
-		if _, ok := v["refresh_token"]; ok {
-			return k, v
-		}
-	}
-	return "", nil
+	return credentialid.GrokEntry(d)
 }
 func fetch(ctx context.Context, a Account) (Result, error) {
 	if a.Provider == "devin" {
@@ -40,6 +33,15 @@ func fetch(ctx context.Context, a Account) (Result, error) {
 	if l.token == "" {
 		if a.Provider == "codex" {
 			return Result{Plan: "API MODE"}, nil
+		}
+		if a.Provider == "claude" {
+			c := obj(l.d["claudeAiOauth"])
+			if _, blanked := c["accessToken"]; blanked && str(c["accessToken"]) == "" && str(c["refreshToken"]) == "" {
+				// Claude Code blanked its own file store after a failed
+				// refresh (#91571). Only re-login repairs it; a bare
+				// "missing access token" reads as our bug.
+				return Result{}, errors.New("Claude login expired and the stored tokens were blanked; run claude /login to sign in again")
+			}
 		}
 		return Result{}, errors.New("missing access token")
 	}
@@ -82,17 +84,30 @@ func fetch(ctx context.Context, a Account) (Result, error) {
 }
 
 func fetchDevinAccount(ctx context.Context, a Account) (Result, error) {
-	if a.Key == "devin-cli" {
-		t, _ := devinCLI()
-		return fetchCLI(ctx, t)
+	if strings.HasPrefix(a.source, devinCLISourcePrefix) {
+		doc, err := devinCLIDoc()
+		if err != nil {
+			return Result{}, err
+		}
+		return fetchCLI(ctx, DevinAPIKey(doc))
 	}
-	i, e := strconv.Atoi(strings.TrimPrefix(a.source, "stored:"))
-	s := loadStore()
-	if e != nil || i < 0 || i >= len(s.Devin) {
-		return Result{}, errors.New("account no longer exists")
+	if strings.HasPrefix(a.source, "stored:") {
+		i, e := strconv.Atoi(strings.TrimPrefix(a.source, "stored:"))
+		s := loadStore()
+		if e != nil || i < 0 || i >= len(s.Devin) {
+			return Result{}, errors.New("account no longer exists")
+		}
+		d := s.Devin[i]
+		return fetchDevin(ctx, d.Cookie, d.Org)
 	}
-	d := s.Devin[i]
-	return fetchDevin(ctx, d.Cookie, d.Org)
+	doc, err := loadAccount(a)
+	if err != nil {
+		return Result{}, err
+	}
+	if token := DevinAPIKey(doc); token != "" {
+		return fetchCLI(ctx, token)
+	}
+	return fetchDevin(ctx, str(doc["cookie"]), DevinOrg(doc))
 }
 
 // oauthLogin is a provider login read from its credential document: d is

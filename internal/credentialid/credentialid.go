@@ -5,8 +5,41 @@ package credentialid
 import (
 	"encoding/base64"
 	"encoding/json"
+	"sort"
 	"strings"
 )
+
+// grokIssuer is the only token issuer the Grok CLI writes into auth.json.
+const grokIssuer = "https://auth.x.ai"
+
+// GrokEntry selects the Grok login inside an auth.json-shaped document. The
+// file can hold foreign entries — a `cursor::session` object with the same
+// refresh_token shape has been observed in the wild — so an entry counts
+// only when it credibly belongs to x.ai, and iteration is sorted so every
+// reader (identity, tokens, quota) picks the same entry every time. Go map
+// order is random; picking "the first entry with a refresh_token" produced
+// a different account per process and unstable stable keys.
+func GrokEntry(doc map[string]any) (string, map[string]any) {
+	keys := make([]string, 0, len(doc))
+	for k := range doc {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		entry := obj(doc[k])
+		if entry == nil {
+			continue
+		}
+		if str(entry["refresh_token"]) == "" {
+			continue
+		}
+		if str(entry["oidc_issuer"]) != grokIssuer && !strings.HasPrefix(k, grokIssuer+"::") {
+			continue
+		}
+		return k, entry
+	}
+	return "", nil
+}
 
 // Identity is what a credential document says about its account. Stable is
 // the provider's own account key, empty when the document carries none.
@@ -21,12 +54,22 @@ func Of(provider string, doc map[string]any) Identity {
 	switch provider {
 	case "claude":
 		oauth := obj(doc["claudeAiOauth"])
+		accountInfo := obj(doc["oauthAccount"])
 		email := str(oauth["emailAddress"])
+		if email == "" {
+			email = str(accountInfo["emailAddress"])
+		}
 		if email == "" {
 			email = str(doc["email"])
 		}
-		org := str(doc["organizationUuid"])
-		account := str(oauth["accountUuid"])
+		org := str(accountInfo["organizationUuid"])
+		if org == "" {
+			org = str(doc["organizationUuid"])
+		}
+		account := str(accountInfo["accountUuid"])
+		if account == "" {
+			account = str(oauth["accountUuid"])
+		}
 		return Identity{Stable: join(email, org, account), Email: email, Plan: str(oauth["subscriptionType"])}
 	case "codex":
 		tokens := obj(doc["tokens"])
@@ -66,21 +109,35 @@ func Of(provider string, doc map[string]any) Identity {
 		}
 		return Identity{Stable: join(email, str(claims["sub"])), Email: email}
 	case "grok":
-		keys := make([]string, 0, len(doc))
-		for k := range doc {
-			keys = append(keys, k)
-		}
-		for _, k := range keys {
-			entry := obj(doc[k])
-			if _, ok := entry["refresh_token"]; !ok {
-				continue
-			}
+		if _, entry := GrokEntry(doc); entry != nil {
 			email := str(entry["email"])
 			if email == "" {
 				email = str(entry["email_address"])
 			}
 			return Identity{Stable: join(email, str(entry["user_id"])), Email: email, Plan: str(entry["plan"])}
 		}
+	case "devin":
+		email := str(doc["email"])
+		if email == "" {
+			email = str(doc["github_email"])
+		}
+		org := str(doc["org_id"])
+		if org == "" {
+			org = str(doc["devin_org_id"])
+		}
+		account := str(doc["account_id"])
+		if account == "" {
+			account = str(doc["devin_account_id"])
+		}
+		// Every member shares an organization, so the org ID only namespaces
+		// an account the document already names. Alone it is no identity:
+		// two logins in one organization would file under one record.
+		if email == "" && account == "" {
+			org = ""
+		}
+		// email|org is what a named login reads back as from the CLI; the
+		// account ID extends the same key when an import carries it.
+		return Identity{Stable: join(email, org, account), Email: email, Plan: str(doc["plan"])}
 	}
 	return Identity{}
 }
@@ -95,9 +152,19 @@ func Claims(provider string, doc map[string]any) Identity {
 	switch provider {
 	case "claude":
 		oauth := obj(doc["claudeAiOauth"])
+		accountInfo := obj(doc["oauthAccount"])
 		email := str(oauth["emailAddress"])
-		org := str(doc["organizationUuid"])
-		account := str(oauth["accountUuid"])
+		if email == "" {
+			email = str(accountInfo["emailAddress"])
+		}
+		org := str(accountInfo["organizationUuid"])
+		if org == "" {
+			org = str(doc["organizationUuid"])
+		}
+		account := str(accountInfo["accountUuid"])
+		if account == "" {
+			account = str(oauth["accountUuid"])
+		}
 		return Identity{Stable: join(email, org, account), Email: email, Plan: str(oauth["subscriptionType"])}
 	case "codex":
 		tokens := obj(doc["tokens"])
@@ -125,6 +192,8 @@ func Claims(provider string, doc map[string]any) Identity {
 		return Identity{Stable: join(str(claims["email"]), str(claims["sub"])), Email: str(claims["email"])}
 	case "grok":
 		return Of(provider, doc)
+	case "devin":
+		return Of(provider, doc)
 	}
 	return Identity{}
 }
@@ -146,6 +215,8 @@ func Label(provider string, id Identity) string {
 		return "Antigravity"
 	case "grok":
 		return "Grok"
+	case "devin":
+		return "Devin"
 	}
 	return provider
 }

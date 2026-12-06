@@ -503,6 +503,10 @@ func (a *App) singleAccountBody(c *ui.Context, ar accountResult) {
 			ui.Text(c, a.t("Saved sign-in unavailable on this device. Sign in again to query quota.", "本机缺少此账号的登录凭据，请重新登录以查询配额。")).FontSize(11.5).TextColor(quotaAmber)
 			return
 		}
+		if strings.Contains(ar.err.Error(), "the stored tokens were blanked") {
+			ui.Text(c, a.t("Claude Code's stored login was blanked after a failed token refresh. Run /login in Claude Code to sign in again.", "Claude Code 保存的登录在刷新失败后被清空。请在 Claude Code 中执行 /login 重新登录。")).FontSize(11.5).TextColor(quotaAmber)
+			return
+		}
 		ui.Text(c, fmt.Sprintf(a.t("Query failed: %s", "查询失败：%s"), ar.err)).FontSize(11.5).TextColor(quotaRose)
 		return
 	}

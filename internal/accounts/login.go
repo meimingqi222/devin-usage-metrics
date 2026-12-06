@@ -177,13 +177,17 @@ func readClaudeDir(dir string) (map[string]any, string, error) {
 	return doc, "file", nil
 }
 
+// stampClaudeDirEmail copies the identity .claude.json holds for this login
+// into the captured copy. .credentials.json only carries tokens, so without
+// this every capture is anonymous; stamping only the email would collapse
+// two organizations of the same person onto one stable key. A freshly
+// finished login is direct evidence, so no staleness guard applies here.
 func stampClaudeDirEmail(dir string, doc map[string]any) {
-	if credentialid.Of("claude", doc).Email != "" {
+	id := credentialid.Of("claude", doc)
+	if id.Email != "" && id.Stable != id.Email {
 		return
 	}
-	if email := claudeJSONEmail(filepath.Join(dir, ".claude.json")); email != "" {
-		doc["email"] = email
-	}
+	stampClaudeIdentity(doc, claudeJSONOAuthAccount(filepath.Join(dir, ".claude.json")))
 }
 
 func clearClaudeDir(dir string) {

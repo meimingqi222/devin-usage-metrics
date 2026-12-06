@@ -206,6 +206,8 @@ func roots(a model.Agent) []string {
 		return []string{filepath.Join(b, "sessions"), filepath.Join(b, "archived_sessions")}
 	case model.Pi:
 		return []string{home(".pi/agent/sessions")}
+	case model.StepCode:
+		return []string{filepath.Join(stepCodeHome(), "agent", "sessions")}
 	case model.Omp:
 		return ompRoots()
 	case model.Grok:
@@ -702,6 +704,13 @@ func fileSources(d *model.Data, a model.Agent) (paths, tracked []string) {
 
 func grokUpdates(summary string) string { return filepath.Join(filepath.Dir(summary), "updates.jsonl") }
 
+func stepCodeHome() string {
+	if base := os.Getenv("STEPCODE_HOME"); base != "" {
+		return base
+	}
+	return home(".stepcode")
+}
+
 func codexHome() string {
 	if base := os.Getenv("CODEX_HOME"); base != "" {
 		return base
@@ -781,7 +790,7 @@ func (f *fileParser) line(v obj) {
 		if s := str(first(get(payload, "id"), get(payload, "session_id"))); s != "" {
 			f.id = s
 		}
-	} else if (f.a == model.Pi || f.a == model.Omp) && kind == "session" {
+	} else if (f.a == model.Pi || f.a == model.Omp || f.a == model.StepCode) && kind == "session" {
 		if s := str(v["id"]); s != "" {
 			f.id = s
 		}
@@ -808,6 +817,17 @@ func (f *fileParser) line(v obj) {
 	if s.Title == "" && (kind == "user" || str(get(m, "role")) == "user") {
 		s.Title = text(get(m, "content"))
 	}
+	if f.a == model.StepCode && kind == "session_info" {
+		if name := strings.TrimSpace(str(v["name"])); name != "" {
+			s.Title = compact(name)
+		}
+	}
+	if f.a == model.StepCode && kind == "model_change" {
+		if name := modelName(str(v["provider"]), str(v["modelId"])); name != "unknown" {
+			f.activeModel = name
+			s.SelectedModel = name
+		}
+	}
 	if kind == "ai-title" {
 		s.Title = compact(str(v["aiTitle"]))
 	}
@@ -824,6 +844,8 @@ func (f *fileParser) line(v obj) {
 		t, valid = f.codex(s, t, kind, payload, atMs)
 	case model.Pi:
 		t, valid = pi(v, s, t, kind, m)
+	case model.StepCode:
+		t, valid = f.stepCode(v, s, t, kind, m)
 	case model.Omp:
 		t, valid = f.omp(v, s, t, kind, m)
 	case model.WorkBuddy:
@@ -1002,6 +1024,25 @@ func pi(v obj, s *model.Session, t model.Turn, kind string, m any) (model.Turn, 
 	}
 	t.Model = modelName(str(get(m, "provider")), str(get(m, "model")))
 	t.TotalTimeMs = max(0, num(get(m, "durationMs")))
+	s.SelectedModel = t.Model
+	return t, true
+}
+
+func (f *fileParser) stepCode(v obj, s *model.Session, t model.Turn, kind string, m any) (model.Turn, bool) {
+	if kind == "thinking_level_change" {
+		s.AgentMode = str(v["thinkingLevel"])
+	}
+	t, valid := pi(v, s, t, kind, m)
+	if !valid {
+		return t, false
+	}
+	t.DedupKey = str(get(m, "responseId"))
+	if t.DedupKey == "" {
+		t.DedupKey = str(v["id"])
+	}
+	if t.Model == "unknown" {
+		t.Model = f.activeModel
+	}
 	s.SelectedModel = t.Model
 	return t, true
 }

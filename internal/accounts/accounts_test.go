@@ -1060,7 +1060,7 @@ func TestClaudeProfileEmailUpgradesUnnamedProfileWithoutHomeEnv(t *testing.T) {
 	// Once .claude.json holds oauthAccount.emailAddress, Discover and Reconcile
 	// resolve the email even when HOME is unset on Windows, upgrading the existing
 	// profile in place instead of leaving Claude (xxxxxx) or creating a second copy.
-	write(t, h, ".claude.json", `{"oauthAccount":{"emailAddress":"claude-user@example.com"}}`)
+	write(t, h, ".claude.json", `{"oauthAccount":{"emailAddress":"claude-user@example.com","accountUuid":"uuid-1","organizationUuid":"org-1"}}`)
 	discovered := quota.Discover(false)
 	var liveClaude quota.Account
 	for _, a := range discovered {

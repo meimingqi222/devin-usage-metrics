@@ -13,15 +13,17 @@ import (
 )
 
 func TestStartupSelectsInstalledAgent(t *testing.T) {
-	for _, installed := range []model.Agent{model.Codex, model.Claude, model.Devin} {
+	for _, installed := range []model.Agent{model.Codex, model.StepCode, model.Claude, model.Devin} {
 		t.Run(string(installed), func(t *testing.T) {
 			fixture(t) // Isolate config, data directories and device identity.
 			home, _ := os.UserHomeDir()
 			t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
+			t.Setenv("STEPCODE_HOME", filepath.Join(home, ".stepcode"))
 			paths := map[model.Agent]string{
-				model.Codex:  filepath.Join(home, ".codex/sessions"),
-				model.Claude: filepath.Join(home, ".claude/projects"),
-				model.Devin:  filepath.Join(home, ".local/share/devin/cli/sessions.db"),
+				model.Codex:    filepath.Join(home, ".codex/sessions"),
+				model.StepCode: filepath.Join(home, ".stepcode/agent/sessions"),
+				model.Claude:   filepath.Join(home, ".claude/projects"),
+				model.Devin:    filepath.Join(home, ".local/share/devin/cli/sessions.db"),
 			}
 			if runtime.GOOS == "windows" {
 				paths[model.Devin] = filepath.Join(os.Getenv("APPDATA"), "devin/cli/sessions.db")
@@ -60,6 +62,23 @@ func TestStartupSelectsInstalledAgent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStepCodeSidebarAndUsage(t *testing.T) {
+	a := fixture(t)
+	a.installed = map[model.Agent]bool{model.StepCode: true}
+	a.counts = map[model.Agent]int{model.StepCode: 1}
+	a.agent = model.StepCode
+	now := time.Now()
+	a.storeLoaded(model.StepCode, model.Data{
+		Sessions: []model.Session{{Agent: model.StepCode, Key: "step-code/fixture", ID: "fixture", Title: "Step Code fixture", SelectedModel: "step-api/step-3.5-flash", DeviceID: a.localID, DeviceName: "Workstation", InputTokens: 100, OutputTokens: 20, CachedTokens: 30, AgentMessages: 1, CreatedAt: now.Unix(), LastActivityAt: now.Unix()}},
+		Turns:    []model.Turn{{Agent: model.StepCode, SessionKey: "step-code/fixture", Model: "step-api/step-3.5-flash", DeviceID: a.localID, CreatedAt: now.Unix(), InputTokens: 100, OutputTokens: 20, CacheReadTokens: 30}},
+	})
+	tt := ui.NewTester(a.View, 1240, 780)
+	if !tt.HasText("Step Code") || !tt.HasText("step-api/step-3.5-flash") || !tt.HasText("150") {
+		t.Fatalf("Step Code UI missing data: %q", tt.Texts())
+	}
+	capture(t, tt, "go-step-code-usage")
 }
 
 func TestSidebarGroupingDoesNotDependOnSelection(t *testing.T) {
