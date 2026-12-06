@@ -13,6 +13,7 @@ type antigravityHooks struct {
 	RespawnPid int   // the supervisor starts this language service after a kill
 
 	stopped, started, killed bool
+	system                   map[string]any
 }
 
 // useAntigravityHooks stubs process discovery and control for one test. app is
@@ -21,9 +22,9 @@ type antigravityHooks struct {
 func useAntigravityHooks(t *testing.T, app antigravityApp, serverPids []int) *antigravityHooks {
 	t.Helper()
 	h := &antigravityHooks{}
-	oldFind, oldStop, oldStart, oldServers, oldKill := findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer
+	oldFind, oldStop, oldStart, oldServers, oldKill, oldWrite := findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer, writeSystemCredential
 	t.Cleanup(func() {
-		findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer = oldFind, oldStop, oldStart, oldServers, oldKill
+		findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer, writeSystemCredential = oldFind, oldStop, oldStart, oldServers, oldKill, oldWrite
 	})
 	findAntigravity = func(context.Context) (antigravityApp, error) { return app, nil }
 	stopAntigravity = func(context.Context, antigravityApp) error { h.stopped = true; return h.QuitErr }
@@ -35,5 +36,6 @@ func useAntigravityHooks(t *testing.T, app antigravityApp, serverPids []int) *an
 		return serverPids
 	}
 	killLanguageServer = func(context.Context, []int) { h.killed = true }
+	writeSystemCredential = func(doc map[string]any) error { h.system = doc; return nil }
 	return h
 }

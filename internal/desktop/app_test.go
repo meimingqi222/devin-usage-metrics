@@ -177,6 +177,19 @@ func TestDashboardFiltersAndSessionNavigation(t *testing.T) {
 		t.Fatal("flat list lost sessions")
 	}
 	capture(t, tt, "go-sessions-flat")
+	click(t, tt, "Hide Reviews")
+	if !tt.HasText("Show Reviews") {
+		t.Fatal("reviews toggle did not update label")
+	}
+	click(t, tt, "Show Reviews")
+	// An empty result set renders the empty card, not a blank table.
+	a.search = "no match 9357"
+	tt.Frame()
+	if !tt.HasText(`No sessions matching "no match 9357"`) {
+		t.Fatalf("missing empty card: %v", tt.Texts())
+	}
+	a.search = ""
+	tt.Frame()
 	click(t, tt, "Hide")
 	click(t, tt, "Recycle Bin (1)")
 	if !tt.HasText("Restore") {

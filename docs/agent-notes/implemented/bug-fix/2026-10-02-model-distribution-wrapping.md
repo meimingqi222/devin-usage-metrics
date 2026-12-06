@@ -21,7 +21,7 @@ Model fees no longer compete for space inside summary labels. Numeric detail col
 ## Verification
 
 - `internal/desktop/visual_test.go::TestAdaptiveSessionModelDisplay`
-- `internal/desktop/sessions_visual_test.go::TestSessionsOriginalControlsAndEmptyStates`
+- `internal/desktop/app_test.go::TestDashboardFiltersAndSessionNavigation`
 - `internal/desktop/visual_test.go::TestOriginalDenseVisualStates`
 
 The Go desktop no longer has a dedicated model-distribution integration test; the rendered-layout fixtures in `internal/desktop` cover long model labels and summary/detail rows. The original Windows interactive layout test was removed with the Rust tree.

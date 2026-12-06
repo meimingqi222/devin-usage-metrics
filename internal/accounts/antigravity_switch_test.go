@@ -401,24 +401,11 @@ func TestSwitchAppWritesSystemCredentialFromFileMirror(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldFind, oldStop, oldStart, oldLS, oldWrite := findAntigravity, stopAntigravity, startAntigravity, languageServers, writeSystemCredential
-	defer func() {
-		findAntigravity, stopAntigravity, startAntigravity, languageServers, writeSystemCredential = oldFind, oldStop, oldStart, oldLS, oldWrite
-	}()
-	languageServers = func(context.Context, antigravityApp) []int { return nil }
-	findAntigravity = func(context.Context) (antigravityApp, error) {
-		return antigravityApp{running: true, pids: []int{1}, path: "/Applications/Antigravity.app"}, nil
-	}
-	stopAntigravity = func(context.Context, antigravityApp) error { return nil }
-	startAntigravity = func(context.Context, antigravityApp) error { return nil }
-	var system map[string]any
-	writeSystemCredential = func(doc map[string]any) error {
-		system = doc
-		return nil
-	}
+	hooks := useAntigravityHooks(t, antigravityApp{running: true, pids: []int{1}, path: "/Applications/Antigravity.app"}, nil)
 	if err := s.SwitchApp(context.Background(), "antigravity", target.ID, live(t, "antigravity")); err != nil {
 		t.Fatal(err)
 	}
+	system := hooks.system
 	if system == nil {
 		t.Fatal("system credential store was not written")
 	}

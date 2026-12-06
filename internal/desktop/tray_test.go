@@ -9,47 +9,6 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 )
 
-func TestTrayChinesePopulatedVisual(t *testing.T) {
-	a := fixture(t)
-	a.lang = "zh"
-	a.trayUI.updatedAt = "12:43:24"
-	for agent, cost := range map[model.Agent]float64{model.Claude: 266.46, model.Devin: 57.79, model.Codex: 49.76} {
-		price := cost
-		a.storeLoaded(agent, model.Data{Turns: []model.Turn{{Agent: agent, CreatedAt: time.Now().Unix(), RecordedCost: &price}}})
-	}
-	a.storeLoaded(model.Antigravity, model.Data{Turns: []model.Turn{{Agent: model.Antigravity, CreatedAt: time.Now().Unix(), InputTokens: 501779800}}})
-	a.accounts = []accountResult{
-		{account: quota.Account{Key: "claude", Provider: "claude"}, result: quota.Result{Plan: "Pro", Windows: []quota.Window{
-			{Label: "5h", ResetsAt: time.Now().Add(5 * time.Hour).Unix()},
-			{Label: "7d", ResetsAt: time.Now().Add(131 * time.Hour).Unix()},
-		}}},
-		{account: quota.Account{Key: "antigravity", Provider: "antigravity"}, result: quota.Result{Windows: []quota.Window{
-			{Label: "Gemini Models – Weekly", UsedPercent: 65},
-			{Label: "Gemini Models – 5h", UsedPercent: 85},
-		}}},
-	}
-	tt := ui.NewTester(a.trayView, trayWidth, 520)
-	tt.SetScale(2)
-	// Antigravity's unpriced tokens show as free, not a 0% cost share; an
-	// untouched window reads full.
-	// The zh labels this test owns: an unpriced agent reads as free rather
-	// than a 0% cost share, and an untouched window reads full. The rest of the
-	// chrome is covered by the English behavioural test.
-	for _, label := range []string{"Gemini Models · 周配额", "剩余 35%", "剩余 15%", "(免费)"} {
-		if !tt.HasText(label) {
-			t.Fatalf("missing %q: %q", label, tt.Texts())
-		}
-	}
-	if got := tt.Image().Bounds().Size(); got.X != 2*trayWidth || got.Y != 1040 {
-		t.Fatalf("expected %dx520 logical at 2x, got %v", trayWidth, got)
-	}
-	capture(t, tt, "go-tray-zh-populated")
-	click(t, tt, "昨天")
-	if !tt.HasText("此周期内暂无会话记录") {
-		t.Fatal("Chinese period control did not update overview")
-	}
-}
-
 func TestTrayContentsAndActions(t *testing.T) {
 	a := fixture(t)
 	a.accounts = []accountResult{
@@ -83,6 +42,40 @@ func TestTrayContentsAndActions(t *testing.T) {
 	click(t, tt, "Close")
 	if !opened || !closed {
 		t.Fatal("host callbacks were not dispatched")
+	}
+	// The same tray in Chinese: an unpriced agent reads as free rather than a
+	// 0% cost share, and an untouched window reads full.
+	a.lang = "zh"
+	a.trayUI.updatedAt = "12:43:24"
+	for agent, cost := range map[model.Agent]float64{model.Claude: 266.46, model.Devin: 57.79, model.Codex: 49.76} {
+		price := cost
+		a.storeLoaded(agent, model.Data{Turns: []model.Turn{{Agent: agent, CreatedAt: time.Now().Unix(), RecordedCost: &price}}})
+	}
+	a.storeLoaded(model.Antigravity, model.Data{Turns: []model.Turn{{Agent: model.Antigravity, CreatedAt: time.Now().Unix(), InputTokens: 501779800}}})
+	a.accounts = []accountResult{
+		{account: quota.Account{Key: "claude", Provider: "claude"}, result: quota.Result{Plan: "Pro", Windows: []quota.Window{
+			{Label: "5h", ResetsAt: time.Now().Add(5 * time.Hour).Unix()},
+			{Label: "7d", ResetsAt: time.Now().Add(131 * time.Hour).Unix()},
+		}}},
+		{account: quota.Account{Key: "antigravity", Provider: "antigravity"}, result: quota.Result{Windows: []quota.Window{
+			{Label: "Gemini Models – Weekly", UsedPercent: 65},
+			{Label: "Gemini Models – 5h", UsedPercent: 85},
+		}}},
+	}
+	zh := ui.NewTester(a.trayView, trayWidth, 520)
+	zh.SetScale(2)
+	for _, label := range []string{"Gemini Models · 周配额", "剩余 35%", "剩余 15%", "(免费)"} {
+		if !zh.HasText(label) {
+			t.Fatalf("zh missing %q: %q", label, zh.Texts())
+		}
+	}
+	if got := zh.Image().Bounds().Size(); got.X != 2*trayWidth || got.Y != 1040 {
+		t.Fatalf("expected %dx520 logical at 2x, got %v", trayWidth, got)
+	}
+	capture(t, zh, "go-tray-zh-populated")
+	click(t, zh, "昨天")
+	if !zh.HasText("此周期内暂无会话记录") {
+		t.Fatal("Chinese period control did not update overview")
 	}
 }
 
