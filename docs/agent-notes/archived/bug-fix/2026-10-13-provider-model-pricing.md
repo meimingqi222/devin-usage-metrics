@@ -1,6 +1,8 @@
 # Agent Note: Preserve provider identity when resolving model prices
 
 Status: implemented
+Archived: 2026-12-06
+Superseded-by: 2026-11-06-agent-local-route-pricing.md
 Partly-superseded-by: 2026-11-06-agent-local-route-pricing.md
 
 ## Problem

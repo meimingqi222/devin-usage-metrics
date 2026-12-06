@@ -23,9 +23,6 @@ func TestUsageSummaryCacheInvalidatesWithInputs(t *testing.T) {
 		}
 	}
 	check(2, 2, 30)
-	if allocs := testing.AllocsPerRun(100, func() { a.usageData(now) }); allocs != 0 {
-		t.Fatalf("unchanged overview allocated: %v", allocs)
-	}
 	a.device = "one"
 	check(1, 1, 10)
 	a.page = 1

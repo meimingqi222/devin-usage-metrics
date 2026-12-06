@@ -1,6 +1,8 @@
 # Agent Note: Query current Antigravity login on Windows
 
 Status: implemented
+Archived: 2026-12-06
+Superseded-by: 2026-11-07-antigravity-windows-credential-manager.md
 Partly-superseded-by: 2026-11-07-antigravity-windows-credential-manager.md
 
 ## Problem

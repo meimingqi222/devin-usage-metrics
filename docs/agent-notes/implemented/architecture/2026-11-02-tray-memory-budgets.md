@@ -75,3 +75,14 @@ macOS reports: `ps` RSS (~450MB) counts compressed pages; Activity Monitor's "Me
 ## Consequences
 
 Steady resident memory drops from ~500MB to ~100-150MB, and a live tray measured ~156MB physical footprint after load+sync (was ~220MB at 0.3.8, ~243MB at 0.3.9). The cost is bounded CPU on cache misses — re-decoding evicted files at ~200-400ms for the largest agents, re-running block decode on a compressed-disk-cache miss — not I/O or correctness. macOS `ps` RSS (~450MB) counts compressed pages and is misleading; Activity Monitor's "Memory" matches vmmap's physical footprint. The budget values (`decodedBudget` 16 MiB, `trayMemoryLimit` 192 MiB, `SetGCPercent` 30, sync LRUs) and the lazy remote-turns behavior are the contract these passes bought; loosening them re-inflates RSS.
+
+## Verification
+
+- `internal/data/files_internal_test.go::TestDecodedCacheKeepsRecentlyReadHistory`
+- `internal/data/files_internal_test.go::TestOversizedDecodedFileDoesNotFlushCache`
+- `internal/desktop/tray_test.go::TestTrayOverviewIndependentOfDashboardAndRemote`
+
+Proved: the decoded budget is behavioural rather than nominal — with the
+eviction removed the recency test fails on `cache weight … exceeds budget`,
+and the oversized-source test fails when one large file is allowed past the
+budget instead of being dropped alone.

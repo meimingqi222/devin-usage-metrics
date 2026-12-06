@@ -1,6 +1,8 @@
 # Agent Note: Use Agent Usage Metrics for Windows release filenames
 
 Status: implemented
+Archived: 2026-12-06
+Superseded-by: 2026-11-05-windows-release-asset-separators.md
 Partly-superseded-by: 2026-11-05-windows-release-asset-separators.md
 
 ## Problem

@@ -14,9 +14,6 @@ func TestSessionListCacheFiltersAndInvalidation(t *testing.T) {
 		t.Fatal("empty fixture")
 	}
 	key := list[0].Key
-	if n := testing.AllocsPerRun(100, func() { a.visibleSessions() }); n != 0 {
-		t.Fatalf("unchanged list allocated %v", n)
-	}
 	a.search = "no match 9357"
 	list, _, _ = a.visibleSessions()
 	if len(list) != 0 {

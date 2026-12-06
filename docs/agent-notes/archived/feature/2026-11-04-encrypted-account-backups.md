@@ -1,6 +1,8 @@
 # Agent Note: Keep portable account backups independent of active sign-ins
 
 Status: implemented
+Archived: 2026-12-06
+Superseded-by: 2026-11-05-account-sync-stable-identity.md
 Partly-superseded-by: 2026-11-05-account-sync-stable-identity.md
 
 ## Problem

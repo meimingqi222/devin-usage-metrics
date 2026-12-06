@@ -35,4 +35,4 @@ Custom OMP installs and profiles now load; a user pointing `PI_CONFIG_DIR` elsew
 - `internal/data/data_test.go::TestOmpUsesMessageTimestamp`
 - `internal/pricing/pricing_test.go::TestOmpDevinModelsUseProTableWithApiFallback`
 
-Proved: tests written against the fix fail on pre-fix code paths by construction (custom dirs load no sessions; zero recorded cost repriced; entry timestamp used). `go test -race ./internal/data ./internal/pricing -count=1` green; real `~/.omp` history still loads through the CLI.
+Proved: tests written against the fix fail on pre-fix code paths by construction (custom dirs load no sessions; zero recorded cost repriced; entry timestamp used). `go test -race ./internal/data ./internal/pricing -count=1` green; a real OMP history directory still loads through the CLI.

@@ -25,9 +25,9 @@ On the measured history: retained heap 1.5 GB → 0.2 GB with byte-identical par
 ## Verification
 
 - `internal/data/files_internal_test.go::TestSlimKeepsTitlesAndBlankness`
-- `internal/data/files_internal_test.go::TestDecodedCacheEvictsLeastRecentlyUsedBeyondBudget`
+- `internal/data/files_internal_test.go::TestDecodedCacheKeepsRecentlyReadHistory`
 
-Proved: disabling string slimming failed the first test ("long string was not shortened"); disabling the budget failed the second ("over budget kept the oldest file"); both restored and rerun green. Output saved to `docs/agent-notes-evidence/go-memory-red.txt`.
+Proved: disabling string slimming failed the first test ("long string was not shortened"); disabling the budget failed the second ("cache weight … exceeds budget"); both restored and rerun green. Output saved to `docs/agent-notes-evidence/go-memory-red.txt`.
 
 Additional regression bindings for selective decoding and cache policy:
 
@@ -39,4 +39,4 @@ Proved: restoring full JSON materialization failed the retained-memory assertion
 
 Additional parity coverage: `internal/data/claude_json_test.go::TestClaudeProjectionMatchesFullAccounting` and `internal/data/claude_json_test.go::FuzzClaudeProjection`. The latter compares consumed fields, title selection, error presence and input-buffer ownership against generic decoding.
 
-Additional coverage: `internal/data/project_json_test.go::FuzzAgentJSONProjection` checks all shared schemas, including dynamic usage leaves. `internal/data/proto_test.go::FuzzProtoLookup` compares Antigravity field lookup to the former materializing decoder; `internal/data/proto_test.go::TestProtoLookupDoesNotAllocate` pins allocation-free lookup. Title projections retain input prefixes, because applying compact twice can remove a trailing space at the 100-rune boundary.
+Additional coverage: `internal/data/project_json_test.go::FuzzAgentJSONProjection` checks all shared schemas, including dynamic usage leaves. `internal/data/proto_test.go::FuzzProtoLookup` compares Antigravity field lookup to the former materializing decoder; Title projections retain input prefixes, because applying compact twice can remove a trailing space at the 100-rune boundary. Allocation-free lookup is measured by `BenchmarkProtoLookup` rather than gated by a test.

@@ -25,6 +25,5 @@ Single-skill GitHub repos with `name:` in root frontmatter install. Nested extra
 ## Verification
 
 - `internal/ext/leftover_test.go::TestFindSkillRelZipRoot`
-- `internal/ext/leftover_test.go::TestExtractSkillRequiresMatchingDir`
 
 Proved: `findSkillRel` returned after the first SKILL.md whose parent was not SkillID → `TestFindSkillRelZipRoot` failed with `SKILL.md not found in archive`; guard restored and the test re-run green. Output saved to `docs/agent-notes-evidence/zip-root-skill-red.txt`.
