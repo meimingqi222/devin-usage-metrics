@@ -51,6 +51,15 @@ rejection, because naming it is the injection's whole purpose.
 
 ## Verification
 
+- `internal/credentialid/claude_identity_test.go::TestClaudeIdentityReadsOauthAccount`
+- `internal/credentialid/claude_identity_test.go::TestClaudeSameEmailDistinctOrganizations`
+- `internal/credentialid/claude_identity_test.go::TestClaudeLegacyEmailOnlyDocument`
+- `internal/accounts/claude_identity_regression_test.go::TestClaudeTokenRotationDoesNotDuplicate`
+- `internal/accounts/claude_identity_regression_test.go::TestClaudeSwitchDoesNotInheritStaleIdentity`
+
+Proved: `TestClaudeIdentityReadsOauthAccount` was RED before the
+credentialid fix (the stable key was the bare email) and green after.
+
 - `go test ./internal/credentialid/` — `TestClaudeIdentityReadsOauthAccount`
   in `internal/credentialid/claude_identity_test.go` was RED before the
   credentialid fix (stable was the bare email) and passes after;

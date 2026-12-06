@@ -45,6 +45,12 @@ crossed copy cannot trip this because its email would be foreign too.
 
 ## Verification
 
+- `internal/credentialid/grok_entry_test.go::TestGrokEntryIgnoresForeignSessions`
+- `internal/credentialid/grok_entry_test.go::TestGrokForeignOnlyDocumentIsAnonymous`
+- `internal/credentialid/grok_entry_test.go::TestGrokEntryAcceptsNamespacedKeyWithoutIssuer`
+- `internal/accounts/grok_entry_regression_test.go::TestGrokTokenPairReadsTheXAIEntry`
+- `internal/accounts/grok_entry_regression_test.go::TestGrokRepairRekeysForeignStableIDs`
+
 - `go test ./internal/credentialid/` —
   `TestGrokEntryIgnoresForeignSessions`,
   `TestGrokForeignOnlyDocumentIsAnonymous` and

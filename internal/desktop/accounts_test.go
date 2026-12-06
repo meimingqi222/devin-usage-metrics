@@ -299,6 +299,9 @@ func TestDevinSwitchWithoutLiveCLIAccount(t *testing.T) {
 	if msg := a.accountUI.message["devin"]; msg.err {
 		t.Fatalf("Devin switch reported an error: %s", msg.text)
 	}
+	// The switch hands off to a quota refresh; letting it run past the test
+	// makes the temp config directory reappear while t.TempDir cleans up.
+	waitQuota(t, a)
 }
 
 func TestDuplicateAccountNamesGetShortSuffix(t *testing.T) {

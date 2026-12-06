@@ -44,6 +44,9 @@ the UI language.
 
 ## Verification
 
+- `internal/accounts/claude_blanked_regression_test.go::TestClaudeBlankedStoreBindsTheSurvivingProfile`
+- `internal/accounts/claude_blanked_regression_test.go::TestClaudeBlankedStoreWithoutProfileCreatesNothing`
+- `internal/accounts/claude_blanked_regression_test.go::TestClaudeBlankedRecognition`
 - `go test -run TestClaudeBlanked ./internal/accounts/` —
   `TestClaudeBlankedStoreBindsTheSurvivingProfile` reproduces the exact
   blanked document shape observed on the user's machine (skeleton copied
