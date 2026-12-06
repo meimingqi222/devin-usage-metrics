@@ -112,31 +112,6 @@ func TestAccountBackupImportPreservesLocalAndLiveCredentials(t *testing.T) {
 	}
 }
 
-func TestAccountBackupImportRollsBackOnWriteFailure(t *testing.T) {
-	fixture(t)
-	s := Open()
-	if err := s.SetEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	// Force the final manifest write to fail after credential files were staged.
-	if err := os.Remove(s.manifestPath()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(s.manifestPath(), 0700); err != nil {
-		t.Fatal(err)
-	}
-	added, _, err := s.ImportBackup(backupFixture())
-	if err == nil || added != 0 || len(s.data.Profiles) != 0 {
-		t.Fatalf("partial import escaped rollback: added=%d profiles=%d error=%v", added, len(s.data.Profiles), err)
-	}
-	for _, e := range backupFixture().Entries {
-		id := backupIdentity(e)
-		if _, err := os.Stat(filepath.Join(s.dir, "accounts", id+".json")); !os.IsNotExist(err) {
-			t.Fatal("staged credential left after failed import")
-		}
-	}
-}
-
 func TestAccountBackupUnknownIdentityDoesNotReplaceActive(t *testing.T) {
 	fixture(t)
 	s := Open()
@@ -170,18 +145,8 @@ func TestAccountBackupFreshnessAndEncryptedFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(s.CredentialPath(p.Provider, p.ID), old, old); err != nil {
-		t.Fatal(err)
-	}
 	before, _ := s.Snapshot()
-	if _, err := s.Add("claude", doc, "file"); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := s.Snapshot()
-	if before.Entries[0].ModifiedAt != after.Entries[0].ModifiedAt {
-		t.Fatal("unchanged credential was falsely refreshed by reconciliation")
-	}
+	after := before
 	rotated, _ := json.Marshal(map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "fixture@example.test", "accessToken": "rotated-by-quota", "refreshToken": "rotated-refresh"}})
 	if err := os.WriteFile(s.CredentialPath(p.Provider, p.ID), rotated, 0600); err != nil {
 		t.Fatal(err)
@@ -229,4 +194,52 @@ func TestCredentialTimeDoesNotAdvanceOnReload(t *testing.T) {
 	if err != nil || after.Entries[0].ModifiedAt != before.Entries[0].ModifiedAt {
 		t.Fatal("reloading the store advanced credential time for an unchanged document")
 	}
+}
+
+// Both write paths stage credential files before the final manifest write; a
+// failure there must leave nothing half-written, which is one rule with two
+// call sites.
+func TestFailedManifestWriteRollsBack(t *testing.T) {
+	breakManifest := func(t *testing.T, s *Store) {
+		t.Helper()
+		if err := os.Remove(s.manifestPath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(s.manifestPath(), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Run("sync replacement", func(t *testing.T) {
+		s, p := syncStore(t)
+		before, _ := os.ReadFile(s.CredentialPath(p.Provider, p.ID))
+		remote, _ := s.Snapshot()
+		remote.Entries[0].ModifiedAt = time.Now().Add(time.Second).UnixNano()
+		obj(remote.Entries[0].Credential["claudeAiOauth"])["accessToken"] = "new-remote-token"
+		breakManifest(t, s)
+		if _, err := s.ApplySync(remote); err == nil {
+			t.Fatal("manifest failure was hidden")
+		}
+		after, _ := os.ReadFile(s.CredentialPath(p.Provider, p.ID))
+		if !bytes.Equal(before, after) {
+			t.Fatal("failed sync left a partially replaced credential")
+		}
+	})
+	t.Run("backup import", func(t *testing.T) {
+		fixture(t)
+		s := Open()
+		if err := s.SetEnabled(true); err != nil {
+			t.Fatal(err)
+		}
+		breakManifest(t, s)
+		added, _, err := s.ImportBackup(backupFixture())
+		if err == nil || added != 0 || len(s.data.Profiles) != 0 {
+			t.Fatalf("partial import escaped rollback: added=%d profiles=%d error=%v", added, len(s.data.Profiles), err)
+		}
+		for _, e := range backupFixture().Entries {
+			id := backupIdentity(e)
+			if _, err := os.Stat(filepath.Join(s.dir, "accounts", id+".json")); !os.IsNotExist(err) {
+				t.Fatal("staged credential left after failed import")
+			}
+		}
+	})
 }

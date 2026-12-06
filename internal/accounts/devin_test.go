@@ -76,97 +76,8 @@ func TestDevinCaptureAddAndSwitch(t *testing.T) {
 // Every member of an organization shares its org ID, so a token pasted with
 // only that ID names no account of its own: the second login must stay its
 // own account instead of filing over the first one.
-func TestDevinSameOrgAccountsStayDistinct(t *testing.T) {
-	h := fixture(t)
-	write(t, h, ".local/share/devin/credentials.toml", "windsurf_api_key = \"devin-session-token$one\"\n")
-	write(t, h, ".config/devin/config.json", `{"devin":{"org_id":"org-team"}}`)
-	store := Open()
-	if err := store.SetEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Reconcile(quota.Discover(false)); err != nil {
-		t.Fatal(err)
-	}
-	second, err := store.Add("devin", map[string]any{"windsurf_api_key": "devin-session-token$two", "org_id": "org-team"}, "file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if profiles := store.List(); len(profiles) != 2 {
-		t.Fatalf("two accounts in one organization became one: %+v", profiles)
-	}
-	if err := store.Switch("devin", second.ID, live(t, "devin")); err != nil {
-		t.Fatal(err)
-	}
-	if token := devinCLIToken(h); token != "devin-session-token$two" {
-		t.Fatal("the CLI was not switched to the second account")
-	}
-	after, err := store.Reconcile(quota.Discover(false))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, p := range after {
-		saved, err := store.ProfileCredential("devin", p.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		// The first login was saved again on the way out, so both copies
-		// survive and only the account switched to reads as in use.
-		want := "devin-session-token$one"
-		if p.ID == second.ID {
-			want = "devin-session-token$two"
-			if !p.Active {
-				t.Fatalf("the account switched to is not in use: %+v", p)
-			}
-		} else if p.Active {
-			t.Fatalf("another account took over after the switch: %+v", p)
-		}
-		if quota.DevinAPIKey(saved) != want {
-			t.Fatalf("account %s does not hold its own login", p.ID)
-		}
-	}
-}
-
 // A named account in the same organization reads back from the CLI as bare
 // tokens: the refresh must keep it in use and leave its neighbor's copy alone.
-func TestDevinNamedAccountStaysActiveAfterSwitch(t *testing.T) {
-	h := fixture(t)
-	write(t, h, ".local/share/devin/credentials.toml", "windsurf_api_key = \"devin-session-token$one\"\n")
-	write(t, h, ".config/devin/config.json", `{"devin":{"org_id":"org-team"}}`)
-	store := Open()
-	if err := store.SetEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Reconcile(quota.Discover(false)); err != nil {
-		t.Fatal(err)
-	}
-	secondDoc := NormalizeDevinDocument(map[string]any{"windsurf_api_key": "devin-session-token$two", "org_id": "org-team", "account_id": "account-two", "name": "Two"})
-	second, err := store.Add("devin", secondDoc, "file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Switch("devin", second.ID, live(t, "devin")); err != nil {
-		t.Fatal(err)
-	}
-	after, err := store.Reconcile(quota.Discover(false))
-	if err != nil || len(after) != 2 {
-		t.Fatalf("accounts after the switch: %+v %v", after, err)
-	}
-	for _, p := range after {
-		if p.Active != (p.ID == second.ID) {
-			t.Fatalf("wrong account in use: %+v", p)
-		}
-		saved, err := store.ProfileCredential("devin", p.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := map[string]string{second.ID: "devin-session-token$two"}[p.ID]; want != "" && quota.DevinAPIKey(saved) != want {
-			t.Fatalf("account %s lost its login", p.ID)
-		} else if want == "" && quota.DevinAPIKey(saved) != "devin-session-token$one" {
-			t.Fatalf("the first account's login was overwritten")
-		}
-	}
-}
-
 // Signing in through the CLI itself leaves a token no saved copy holds. The
 // CLI's files are its real login, so that token is another account and the
 // one in use, never a refresh of the account switched to before.
@@ -428,4 +339,96 @@ func TestExchangeDevinCode(t *testing.T) {
 	if doc["email"] != "one@example.com" || doc["account_id"] != "account-1" || doc["org_id"] != "org-1" || !quota.DevinCLIAccount(doc) {
 		t.Fatalf("unexpected authorization document: %+v", doc)
 	}
+}
+
+// One organization holding two accounts: the identity rule is that each saved
+// copy keeps its own login, whether the account is bare-tokened or named.
+func TestDevinSameOrgAccountsStayDistinct(t *testing.T) {
+	t.Run("bare tokens", func(t *testing.T) {
+		h := fixture(t)
+		write(t, h, ".local/share/devin/credentials.toml", "windsurf_api_key = \"devin-session-token$one\"\n")
+		write(t, h, ".config/devin/config.json", `{"devin":{"org_id":"org-team"}}`)
+		store := Open()
+		if err := store.SetEnabled(true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Reconcile(quota.Discover(false)); err != nil {
+			t.Fatal(err)
+		}
+		second, err := store.Add("devin", map[string]any{"windsurf_api_key": "devin-session-token$two", "org_id": "org-team"}, "file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if profiles := store.List(); len(profiles) != 2 {
+			t.Fatalf("two accounts in one organization became one: %+v", profiles)
+		}
+		if err := store.Switch("devin", second.ID, live(t, "devin")); err != nil {
+			t.Fatal(err)
+		}
+		if token := devinCLIToken(h); token != "devin-session-token$two" {
+			t.Fatal("the CLI was not switched to the second account")
+		}
+		after, err := store.Reconcile(quota.Discover(false))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range after {
+			saved, err := store.ProfileCredential("devin", p.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The first login was saved again on the way out, so both copies
+			// survive and only the account switched to reads as in use.
+			want := "devin-session-token$one"
+			if p.ID == second.ID {
+				want = "devin-session-token$two"
+				if !p.Active {
+					t.Fatalf("the account switched to is not in use: %+v", p)
+				}
+			} else if p.Active {
+				t.Fatalf("another account took over after the switch: %+v", p)
+			}
+			if quota.DevinAPIKey(saved) != want {
+				t.Fatalf("account %s does not hold its own login", p.ID)
+			}
+		}
+	})
+	t.Run("named account stays active", func(t *testing.T) {
+		h := fixture(t)
+		write(t, h, ".local/share/devin/credentials.toml", "windsurf_api_key = \"devin-session-token$one\"\n")
+		write(t, h, ".config/devin/config.json", `{"devin":{"org_id":"org-team"}}`)
+		store := Open()
+		if err := store.SetEnabled(true); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Reconcile(quota.Discover(false)); err != nil {
+			t.Fatal(err)
+		}
+		secondDoc := NormalizeDevinDocument(map[string]any{"windsurf_api_key": "devin-session-token$two", "org_id": "org-team", "account_id": "account-two", "name": "Two"})
+		second, err := store.Add("devin", secondDoc, "file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Switch("devin", second.ID, live(t, "devin")); err != nil {
+			t.Fatal(err)
+		}
+		after, err := store.Reconcile(quota.Discover(false))
+		if err != nil || len(after) != 2 {
+			t.Fatalf("accounts after the switch: %+v %v", after, err)
+		}
+		for _, p := range after {
+			if p.Active != (p.ID == second.ID) {
+				t.Fatalf("wrong account in use: %+v", p)
+			}
+			saved, err := store.ProfileCredential("devin", p.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := map[string]string{second.ID: "devin-session-token$two"}[p.ID]; want != "" && quota.DevinAPIKey(saved) != want {
+				t.Fatalf("account %s lost its login", p.ID)
+			} else if want == "" && quota.DevinAPIKey(saved) != "devin-session-token$one" {
+				t.Fatalf("the first account's login was overwritten")
+			}
+		}
+	})
 }

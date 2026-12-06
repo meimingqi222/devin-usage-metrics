@@ -30,7 +30,7 @@ Two unnamed Devin accounts are told apart by their token, so signing in again to
 - `internal/accounts/devin_heal_test.go::TestHealDevinIdentitiesBackfillsEmail`
 - `internal/accounts/devin_heal_test.go::TestHealDevinIdentitiesKeepsRejectedTokens`
 - `internal/accounts/devin_test.go::TestDevinSameOrgAccountsStayDistinct`
-- `internal/accounts/devin_test.go::TestDevinNamedAccountStaysActiveAfterSwitch`
+- `internal/accounts/devin_test.go::TestDevinSameOrgAccountsStayDistinct`
 - `internal/accounts/devin_test.go::TestDevinExternalLoginBecomesItsOwnAccount`
 - `internal/accounts/devin_test.go::TestDevinNamedAccountSurvivesSwitchingAwayAndBack`
 - `internal/accounts/devin_test.go::TestDevinCookieRecordStaysQuotaOnly`

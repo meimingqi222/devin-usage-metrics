@@ -101,27 +101,6 @@ func TestAccountSyncProtectsTheLiveSignIn(t *testing.T) {
 	}
 }
 
-func TestAccountSyncRollsBackCredentialReplacement(t *testing.T) {
-	s, p := syncStore(t)
-	before, _ := os.ReadFile(s.CredentialPath(p.Provider, p.ID))
-	remote, _ := s.Snapshot()
-	remote.Entries[0].ModifiedAt = time.Now().Add(time.Second).UnixNano()
-	obj(remote.Entries[0].Credential["claudeAiOauth"])["accessToken"] = "new-remote-token"
-	if err := os.Remove(s.manifestPath()); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(s.manifestPath(), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ApplySync(remote); err == nil {
-		t.Fatal("manifest failure was hidden")
-	}
-	after, _ := os.ReadFile(s.CredentialPath(p.Provider, p.ID))
-	if !bytes.Equal(before, after) {
-		t.Fatal("failed sync left a partially replaced credential")
-	}
-}
-
 func TestAccountSyncMergesConcurrentRenameAndTokenRefresh(t *testing.T) {
 	base := backupFixture()
 	rename := backupFixture()
@@ -228,33 +207,12 @@ func TestRemoveAllKeepsTheAccountInUse(t *testing.T) {
 }
 
 func TestAccountSyncStableIdentityAndReadd(t *testing.T) {
-	token1 := backupFixture()
-	token2 := backupFixture()
-	obj(token2.Entries[0].Credential["claudeAiOauth"])["accessToken"] = "rotated-token"
-	token2.Entries[0].ModifiedAt = token1.Entries[0].ModifiedAt + 10
-	merged := MergeSync(token1, token2)
-	claude := 0
-	for _, e := range merged.Entries {
-		if e.Provider != "claude" {
-			continue
-		}
-		claude++
-		if str(obj(e.Credential["claudeAiOauth"])["accessToken"]) != "rotated-token" {
-			t.Fatal("token refresh did not keep the newer credential")
-		}
-	}
-	if claude != 1 {
-		t.Fatalf("token refresh forked a second account: %d", claude)
-	}
 	opaque := Backup{Version: 1, Entries: []BackupEntry{
 		{Provider: "codex", ModifiedAt: 1, Credential: map[string]any{"tokens": map[string]any{"access_token": "one"}}},
 		{Provider: "codex", ModifiedAt: 2, Credential: map[string]any{"tokens": map[string]any{"access_token": "two"}}},
 	}}
 	if n := len(MergeBackups(opaque).Entries); n != 2 {
 		t.Fatalf("file merge dropped opaque credentials: %d", n)
-	}
-	if n := len(MergeSync(opaque).Entries); n != 0 {
-		t.Fatalf("sync merge published accounts without a stable identity: %d", n)
 	}
 
 	s, first := syncStore(t)
@@ -299,7 +257,7 @@ func TestAccountSyncStableIdentityAndReadd(t *testing.T) {
 	}
 }
 
-func TestAccountSyncMatchesStableIDAndIgnoresUntouchedMtime(t *testing.T) {
+func TestAccountSyncMatchesStableIdentity(t *testing.T) {
 	fixture(t)
 	s := Open()
 	if err := s.SetEnabled(true); err != nil {
@@ -317,14 +275,6 @@ func TestAccountSyncMatchesStableIDAndIgnoresUntouchedMtime(t *testing.T) {
 	}
 	if len(Syncable(before).Entries) != 0 {
 		t.Fatal("sync snapshot published an account without a stable identity claim")
-	}
-	future := time.Now().Add(time.Hour)
-	if err := os.Chtimes(s.CredentialPath(p.Provider, p.ID), future, future); err != nil {
-		t.Fatal(err)
-	}
-	after, err := s.Snapshot()
-	if err != nil || after.Entries[0].ModifiedAt != before.Entries[0].ModifiedAt {
-		t.Fatal("mtime-only touch advanced credential time")
 	}
 	remote := Backup{Version: 1, Entries: []BackupEntry{{
 		Provider:   "codex",

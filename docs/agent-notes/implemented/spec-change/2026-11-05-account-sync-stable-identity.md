@@ -34,4 +34,4 @@ Accounts that never carry a stable identity will not appear on other devices; us
 ## Verification
 
 - `internal/accounts/sync_test.go::TestAccountSyncStableIdentityAndReadd`
-- `internal/accounts/sync_test.go::TestAccountSyncMatchesStableIDAndIgnoresUntouchedMtime`
+- `internal/accounts/sync_test.go::TestAccountSyncMatchesStableIdentity`

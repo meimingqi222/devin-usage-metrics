@@ -460,43 +460,6 @@ func writeAntigravityStateFixture(t *testing.T, access, refresh, email string) s
 // A record whose credential file went missing is folded into the sibling
 // record of the same account instead of keeping a switch button that can
 // only fail.
-func TestFoldRetiresMissingCopyRecord(t *testing.T) {
-	fixture(t)
-	s := Open()
-	if err := s.SetEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	first, err := s.Add("antigravity", map[string]any{
-		"access_token": "a1", "refresh_token": "r1",
-		"id_token": jwt(map[string]any{"email": "one@example.test"}),
-	}, "file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.Add("antigravity", map[string]any{
-		"access_token": "a2", "refresh_token": "r2",
-	}, "file"); err != nil {
-		t.Fatal(err)
-	}
-	// A duplicate record of the first account whose copy was lost.
-	broken := Profile{ID: "broken000000001", Provider: "antigravity", StableID: first.StableID, Email: first.Email, Kind: "vscdb", CreatedAt: 1}
-	s.mu.Lock()
-	s.data.Profiles = append(s.data.Profiles, broken)
-	if err := s.saveLocked(); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Unlock()
-	for _, p := range s.List() {
-		if p.ID == broken.ID {
-			t.Fatalf("broken record survived: %+v", p)
-		}
-	}
-	// The account itself stays switchable through the healthy record.
-	if _, err := s.ProfileCredential("antigravity", first.ID); err != nil {
-		t.Fatalf("healthy record lost: %v", err)
-	}
-}
-
 // Without a sibling copy the record stays visible but must not offer a
 // switch that cannot succeed.
 func TestMissingCredentialIsNotSwitchable(t *testing.T) {
@@ -586,51 +549,6 @@ func TestStateLoginIsCapturedAndSwitchable(t *testing.T) {
 
 // Two records of the same account are one account with two copies; repair
 // keeps the authoritative one and retires the other everywhere.
-func TestFoldDuplicateAccounts(t *testing.T) {
-	fixture(t)
-	s := Open()
-	if err := s.SetEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	first, err := s.Add("antigravity", map[string]any{
-		"access_token": "a1", "refresh_token": "r1",
-		"id_token": jwt(map[string]any{"email": "one@example.test"}),
-	}, "file")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dup := Profile{ID: "dup000000000001", Provider: "antigravity", StableID: first.StableID, Email: first.Email, Kind: "vscdb", CreatedAt: 1, ModifiedAt: 1}
-	dup.Name = "我的备用"
-	s.mu.Lock()
-	s.data.Profiles = append(s.data.Profiles, dup)
-	if err := s.saveLocked(); err != nil {
-		t.Fatal(err)
-	}
-	s.mu.Unlock()
-	got := s.List()
-	count := 0
-	for _, p := range got {
-		if p.Provider == "antigravity" {
-			count++
-			if p.ID != first.ID {
-				t.Fatalf("duplicate survived: %+v", p)
-			}
-			if p.Name != "我的备用" {
-				t.Fatalf("survivor lost the duplicate's name: %+v", p)
-			}
-		}
-	}
-	if count != 1 {
-		t.Fatalf("expected one record, got %d", count)
-	}
-	if _, err := os.Stat(s.CredentialPath("antigravity", dup.ID)); !os.IsNotExist(err) {
-		t.Fatal("duplicate file still present")
-	}
-	if _, err := s.ProfileCredential("antigravity", first.ID); err != nil {
-		t.Fatalf("survivor copy lost: %v", err)
-	}
-}
-
 // Folding a duplicate record retires the record, not the account: the
 // surviving copy claims the same identity keys, so no tombstone may be
 // left for them. A tombstoned identity suppressed the live sign-in from
@@ -1025,4 +943,90 @@ func TestClaudeProfileEmailUpgradesUnnamedProfileWithoutHomeEnv(t *testing.T) {
 		t.Fatalf("unnamed Claude profile was not upgraded in place: %+v", upgraded[0])
 	}
 
+}
+
+// Both cases are the same fold rule seen from two sides: a duplicate record
+// with the same identity key is retired, and retiring it must neither rename
+// the survivor nor take an unrelated account with it.
+func TestFoldDuplicateRecords(t *testing.T) {
+	t.Run("duplicate keeps the surviving name", func(t *testing.T) {
+		fixture(t)
+		s := Open()
+		if err := s.SetEnabled(true); err != nil {
+			t.Fatal(err)
+		}
+		first, err := s.Add("antigravity", map[string]any{
+			"access_token": "a1", "refresh_token": "r1",
+			"id_token": jwt(map[string]any{"email": "one@example.test"}),
+		}, "file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dup := Profile{ID: "dup000000000001", Provider: "antigravity", StableID: first.StableID, Email: first.Email, Kind: "vscdb", CreatedAt: 1, ModifiedAt: 1}
+		dup.Name = "我的备用"
+		s.mu.Lock()
+		s.data.Profiles = append(s.data.Profiles, dup)
+		if err := s.saveLocked(); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Unlock()
+		got := s.List()
+		count := 0
+		for _, p := range got {
+			if p.Provider == "antigravity" {
+				count++
+				if p.ID != first.ID {
+					t.Fatalf("duplicate survived: %+v", p)
+				}
+				if p.Name != "我的备用" {
+					t.Fatalf("survivor lost the duplicate's name: %+v", p)
+				}
+			}
+		}
+		if count != 1 {
+			t.Fatalf("expected one record, got %d", count)
+		}
+		if _, err := os.Stat(s.CredentialPath("antigravity", dup.ID)); !os.IsNotExist(err) {
+			t.Fatal("duplicate file still present")
+		}
+		if _, err := s.ProfileCredential("antigravity", first.ID); err != nil {
+			t.Fatalf("survivor copy lost: %v", err)
+		}
+	})
+	t.Run("missing copy is retired alone", func(t *testing.T) {
+		fixture(t)
+		s := Open()
+		if err := s.SetEnabled(true); err != nil {
+			t.Fatal(err)
+		}
+		first, err := s.Add("antigravity", map[string]any{
+			"access_token": "a1", "refresh_token": "r1",
+			"id_token": jwt(map[string]any{"email": "one@example.test"}),
+		}, "file")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.Add("antigravity", map[string]any{
+			"access_token": "a2", "refresh_token": "r2",
+		}, "file"); err != nil {
+			t.Fatal(err)
+		}
+		// A duplicate record of the first account whose copy was lost.
+		broken := Profile{ID: "broken000000001", Provider: "antigravity", StableID: first.StableID, Email: first.Email, Kind: "vscdb", CreatedAt: 1}
+		s.mu.Lock()
+		s.data.Profiles = append(s.data.Profiles, broken)
+		if err := s.saveLocked(); err != nil {
+			t.Fatal(err)
+		}
+		s.mu.Unlock()
+		for _, p := range s.List() {
+			if p.ID == broken.ID {
+				t.Fatalf("broken record survived: %+v", p)
+			}
+		}
+		// The account itself stays switchable through the healthy record.
+		if _, err := s.ProfileCredential("antigravity", first.ID); err != nil {
+			t.Fatalf("healthy record lost: %v", err)
+		}
+	})
 }
