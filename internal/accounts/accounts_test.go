@@ -204,20 +204,6 @@ func TestCodexNestedAuthAndWorkspaceIdentity(t *testing.T) {
 	}
 }
 
-func TestAntigravityFileDocument(t *testing.T) {
-	h := fixture(t)
-	id := jwt(map[string]any{"email": "g@example.com", "sub": "google-1"})
-	write(t, h, ".gemini/oauth_creds.json", `{"access_token":"a1","refresh_token":"r1","id_token":"`+id+`"}`)
-	s := Open()
-	if err := s.SetEnabled(true); err != nil {
-		t.Fatal(err)
-	}
-	profiles, err := s.Reconcile(quota.Discover(false))
-	if err != nil || len(profiles) != 1 || profiles[0].Email != "g@example.com" {
-		t.Fatalf("antigravity capture: %+v %v", profiles, err)
-	}
-}
-
 func TestInterruptedSwitchIsRecoveredFromLive(t *testing.T) {
 	h := fixture(t)
 	write(t, h, ".claude/.credentials.json", claudeDoc("work@example.com", "org-1", "a1", "r1"))

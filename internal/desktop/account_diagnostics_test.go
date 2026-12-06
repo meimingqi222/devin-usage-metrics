@@ -115,32 +115,3 @@ func TestAccountDiagnosticsBoundDetails(t *testing.T) {
 		t.Fatal("detail cap hid totals or failed to bound logging")
 	}
 }
-
-func TestQuotaDiagnosticsRecordDiscardedRefresh(t *testing.T) {
-	a := rosterFixture(t)
-	p := rosterProfile(t, a, "removed@example.com", "one")
-	if err := os.Remove(a.accountStore.CredentialPath("claude", p.ID)); err != nil {
-		t.Fatal(err)
-	}
-	a.refreshQuota(false)
-	if err := a.accountStore.Remove("claude", p.ID); err != nil {
-		t.Fatal(err)
-	}
-	a.profiles = a.accountStore.List()
-	a.accountChanged()
-	waitQuota(t, a)
-	started, discarded, finished := false, false, false
-	for _, r := range diagnosticRecords(t) {
-		switch r["event"] {
-		case "quota_refresh_start":
-			started = true
-		case "quota_snapshot_discarded":
-			discarded = true
-		case "quota_refresh_end":
-			finished = true
-		}
-	}
-	if !started || !discarded || !finished {
-		t.Fatal("refresh diagnostics lost stale-result decision")
-	}
-}

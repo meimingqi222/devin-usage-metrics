@@ -437,6 +437,16 @@ func TestLanguageServerWorkspacePathIsNotTargetIdentity(t *testing.T) {
 	if matchesLanguageServerTarget(p, antigravityApp{ide: true, path: "/Applications/Antigravity IDE.app"}) {
 		t.Fatal("workspace argument made an unrelated language server an IDE target")
 	}
+	// The same rule from the other side: a workspace path must not turn a
+	// classic client into an IDE either.
+	client := processInfo{
+		name:    "Antigravity",
+		path:    "/Applications/Antigravity.app/Contents/MacOS/Antigravity",
+		command: "/Applications/Antigravity.app/Contents/MacOS/Antigravity --user-data-dir=/users/me/library/application support/antigravity --folder-uri=/work/antigravity-ide-demo",
+	}
+	if got := antigravityProcessKind(client); got != "classic" {
+		t.Fatalf("workspace path changed client kind to %q", got)
+	}
 }
 
 func TestWindowsInstallPrefixMatchesLanguageServer(t *testing.T) {
@@ -494,17 +504,6 @@ func TestWindowsIDEProcessNameAndQuotedExecutable(t *testing.T) {
 	unquoted := `C:\Users\user\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe --reuse-window`
 	if got := executableFromCommand(unquoted); got != `C:\Users\user\AppData\Local\Programs\Antigravity IDE\Antigravity IDE.exe` {
 		t.Fatalf("unquoted Windows executable = %q", got)
-	}
-}
-
-func TestAntigravityWorkspacePathDoesNotMakeClassicAnIDE(t *testing.T) {
-	p := processInfo{
-		name:    "Antigravity",
-		path:    `/Applications/Antigravity.app/Contents/MacOS/Antigravity`,
-		command: `/Applications/Antigravity.app/Contents/MacOS/Antigravity --user-data-dir=/users/me/library/application support/antigravity --folder-uri=/work/antigravity-ide-demo`,
-	}
-	if got := antigravityProcessKind(p); got != "classic" {
-		t.Fatalf("workspace path changed client kind to %q", got)
 	}
 }
 
