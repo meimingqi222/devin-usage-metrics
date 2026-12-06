@@ -423,22 +423,12 @@ func TestSwitchAppRestartsAntigravity(t *testing.T) {
 			live = a
 		}
 	}
-	oldFind, oldStop, oldStart, oldLS, oldKill := findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer
-	defer func() {
-		findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer = oldFind, oldStop, oldStart, oldLS, oldKill
-	}()
-	languageServers = func(context.Context, antigravityApp) []int { return nil }
-	stopped, started := false, false
-	findAntigravity = func(context.Context) (antigravityApp, error) {
-		return antigravityApp{running: true, pids: []int{1}, path: "/Applications/Antigravity.app"}, nil
-	}
-	stopAntigravity = func(context.Context, antigravityApp) error { stopped = true; return nil }
-	startAntigravity = func(context.Context, antigravityApp) error { started = true; return nil }
+	hooks := useAntigravityHooks(t, antigravityApp{running: true, pids: []int{1}, path: "/Applications/Antigravity.app"}, nil)
 	if err := s.SwitchApp(context.Background(), "antigravity", target.ID, live); err != nil {
 		t.Fatal(err)
 	}
-	if !stopped || !started {
-		t.Fatalf("app lifecycle: stopped=%v started=%v", stopped, started)
+	if !hooks.stopped || !hooks.started {
+		t.Fatalf("app lifecycle: stopped=%v started=%v", hooks.stopped, hooks.started)
 	}
 	doc, err := live.CredentialDoc()
 	if err != nil || doc["refresh_token"] != "new-r" {
@@ -877,22 +867,12 @@ func TestSwitchAppWritesStateDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldFind, oldStop, oldStart, oldLS := findAntigravity, stopAntigravity, startAntigravity, languageServers
-	defer func() {
-		findAntigravity, stopAntigravity, startAntigravity, languageServers = oldFind, oldStop, oldStart, oldLS
-	}()
-	findAntigravity = func(context.Context) (antigravityApp, error) {
-		return antigravityApp{running: true, pids: []int{1}}, nil
-	}
-	languageServers = func(context.Context, antigravityApp) []int { return nil }
-	stopped, started := false, false
-	stopAntigravity = func(context.Context, antigravityApp) error { stopped = true; return nil }
-	startAntigravity = func(context.Context, antigravityApp) error { started = true; return nil }
+	hooks := useAntigravityHooks(t, antigravityApp{running: true, pids: []int{1}}, nil)
 	if err := s.SwitchApp(context.Background(), "antigravity", target.ID, live); err != nil {
 		t.Fatal(err)
 	}
-	if !stopped || !started {
-		t.Fatalf("app lifecycle: stopped=%v started=%v", stopped, started)
+	if !hooks.stopped || !hooks.started {
+		t.Fatalf("app lifecycle: stopped=%v started=%v", hooks.stopped, hooks.started)
 	}
 	doc, err := live.CredentialDoc()
 	if err != nil || doc["refresh_token"] != "refresh-9" {
@@ -922,13 +902,8 @@ func TestSwitchAppAbortsWhenQuitFails(t *testing.T) {
 			live = a
 		}
 	}
-	oldFind, oldStop, oldLS := findAntigravity, stopAntigravity, languageServers
-	defer func() { findAntigravity, stopAntigravity, languageServers = oldFind, oldStop, oldLS }()
-	languageServers = func(context.Context, antigravityApp) []int { return nil }
-	findAntigravity = func(context.Context) (antigravityApp, error) {
-		return antigravityApp{running: true, pids: []int{1}}, nil
-	}
-	stopAntigravity = func(context.Context, antigravityApp) error { return errors.New("still running") }
+	hooks := useAntigravityHooks(t, antigravityApp{running: true, pids: []int{1}}, nil)
+	hooks.QuitErr = errors.New("still running")
 	if err := s.SwitchApp(context.Background(), "antigravity", target.ID, live); err == nil {
 		t.Fatal("switch proceeded after a failed quit")
 	}
@@ -1010,28 +985,13 @@ func TestSwitchAppHotSwitchesLanguageServer(t *testing.T) {
 			live = a
 		}
 	}
-	oldFind, oldStop, oldStart, oldLS, oldKill := findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer
-	defer func() {
-		findAntigravity, stopAntigravity, startAntigravity, languageServers, killLanguageServer = oldFind, oldStop, oldStart, oldLS, oldKill
-	}()
-	findAntigravity = func(context.Context) (antigravityApp, error) {
-		return antigravityApp{running: true, pids: []int{10}, path: "/Applications/Antigravity.app"}, nil
-	}
-	stopped, started, killed := false, false, false
-	stopAntigravity = func(context.Context, antigravityApp) error { stopped = true; return nil }
-	startAntigravity = func(context.Context, antigravityApp) error { started = true; return nil }
-	languageServers = func(context.Context, antigravityApp) []int {
-		if killed {
-			return []int{11}
-		}
-		return []int{10}
-	}
-	killLanguageServer = func(context.Context, []int) { killed = true }
+	hooks := useAntigravityHooks(t, antigravityApp{running: true, pids: []int{10}, path: "/Applications/Antigravity.app"}, []int{10})
+	hooks.RespawnPid = 11
 	if err := s.SwitchApp(context.Background(), "antigravity", target.ID, live); err != nil {
 		t.Fatal(err)
 	}
-	if !killed || stopped || started {
-		t.Fatalf("hot switch lifecycle: killed=%v stopped=%v started=%v", killed, stopped, started)
+	if !hooks.killed || hooks.stopped || hooks.started {
+		t.Fatalf("hot switch lifecycle: killed=%v stopped=%v started=%v", hooks.killed, hooks.stopped, hooks.started)
 	}
 	doc, _ := live.CredentialDoc()
 	if doc["refresh_token"] != "new-r" {

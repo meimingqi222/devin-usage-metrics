@@ -351,22 +351,12 @@ func TestSwitchAppRestartCapturesPreviousLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oldFind, oldStop, oldStart, oldLS := findAntigravity, stopAntigravity, startAntigravity, languageServers
-	defer func() {
-		findAntigravity, stopAntigravity, startAntigravity, languageServers = oldFind, oldStop, oldStart, oldLS
-	}()
-	languageServers = func(context.Context, antigravityApp) []int { return nil }
-	stopped, started := false, false
-	findAntigravity = func(context.Context) (antigravityApp, error) {
-		return antigravityApp{running: true, pids: []int{1}, path: "/Applications/Antigravity.app"}, nil
-	}
-	stopAntigravity = func(context.Context, antigravityApp) error { stopped = true; return nil }
-	startAntigravity = func(context.Context, antigravityApp) error { started = true; return nil }
+	hooks := useAntigravityHooks(t, antigravityApp{running: true, pids: []int{1}, path: "/Applications/Antigravity.app"}, nil)
 	if err := s.SwitchApp(context.Background(), "antigravity", target.ID, live(t, "antigravity")); err != nil {
 		t.Fatal(err)
 	}
-	if !stopped || !started {
-		t.Fatalf("app lifecycle: stopped=%v started=%v", stopped, started)
+	if !hooks.stopped || !hooks.started {
+		t.Fatalf("app lifecycle: stopped=%v started=%v", hooks.stopped, hooks.started)
 	}
 	var previous, switched *Profile
 	for _, p := range s.List() {
