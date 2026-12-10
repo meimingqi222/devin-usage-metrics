@@ -505,6 +505,10 @@ func updateTraeAuth(doc, existing object, provider string) object {
 			region = "SG"
 		case "us", "us-east", "us-east-1":
 			region = "US"
+		case "usttp":
+			region = "USTTP"
+		case "unknown":
+			region = "UNKNOWN"
 		}
 	}
 	account["storeRegion"] = region
