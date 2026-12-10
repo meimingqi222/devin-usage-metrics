@@ -1177,6 +1177,18 @@ func providerTitle(provider string) string {
 		return "Grok"
 	case "devin":
 		return "Devin"
+	case "workbuddy":
+		return "WorkBuddy"
+	case "workbuddyai":
+		return "WorkBuddy AI"
+	case "codebuddy":
+		return "CodeBuddy"
+	case "codebuddycn":
+		return "CodeBuddy CN"
+	case "trae":
+		return "Trae"
+	case "traecn":
+		return "Trae CN"
 	}
 	return provider
 }
