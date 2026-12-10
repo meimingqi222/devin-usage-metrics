@@ -208,6 +208,26 @@ func TestTraeWriteAndReadAccount(t *testing.T) {
 	}
 }
 
+func TestWriteTraeAccountWithoutUserIDPreservesTagMap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.json")
+	encoded, err := encodeTraeUserTagMap(map[string]string{"other-user": "pro"})
+	if err != nil || encoded == "" {
+		t.Fatalf("encode tag map: %v %q", err, encoded)
+	}
+	initial, _ := json.Marshal(object{traeUserTagKey: encoded})
+	if err := os.WriteFile(path, initial, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc := object{"access_token": "new-access", "provider_id": traeDefaultProviderID}
+	if err := writeTraeAccount("trae", path, doc); err != nil {
+		t.Fatal(err)
+	}
+	root, _ := readJSONObjectFile(path)
+	if str(root[traeUserTagKey]) != encoded {
+		t.Fatalf("tag map replaced: %#v", root[traeUserTagKey])
+	}
+}
+
 func TestParseTraeQuotaOfficialPackShape(t *testing.T) {
 	reset := time.Now().Add(72 * time.Hour).Unix()
 	usage := object{"data": object{"user_entitlement_pack_list": []any{

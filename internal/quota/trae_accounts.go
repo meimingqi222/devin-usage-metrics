@@ -651,7 +651,12 @@ func writeTraeAccount(provider, path string, doc object) error {
 			return err
 		}
 	} else if tag != "" {
-		root[traeUserTagKey] = tag
+		// Without a user ID the target tag cannot be keyed into Trae's
+		// per-account map. Preserve that map rather than replacing every other
+		// account's tag with the global default.
+		if decodeTraeUserTagMap(str(root[traeUserTagKey])) == nil {
+			root[traeUserTagKey] = tag
+		}
 	}
 
 	data, err := json.MarshalIndent(root, "", "  ")
