@@ -282,6 +282,14 @@ var runSkillsUpdateCommand = func(ctx context.Context, name string) error {
 	return execUpdateCommand(ctx, npxExecutable(), "--yes", "skills", "update", name, "--global")
 }
 
+func skillsCLIClaudeSkillDir(name string) string {
+	root := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	if root == "" {
+		root = homePath(".claude")
+	}
+	return filepath.Join(root, "skills", name)
+}
+
 // UpdateSkill delegates the source-specific update to the skills CLI, but
 // snapshots every local copy this app can see first so its ordinary undo path
 // still covers the externally performed write.
@@ -304,7 +312,7 @@ func UpdateSkill(ctx context.Context, name string) error {
 	if !found {
 		return errors.New("skill not installed")
 	}
-	paths := []string{globalSkillLockPath()}
+	paths := []string{globalSkillLockPath(), skillsCLIClaudeSkillDir(name)}
 	for _, p := range row.Places {
 		if p.Dir != "" {
 			paths = append(paths, p.Dir)

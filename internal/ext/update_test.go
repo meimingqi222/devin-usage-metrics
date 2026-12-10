@@ -188,12 +188,21 @@ func TestSkillFolderHash(t *testing.T) {
 
 func TestUpdateSkillUsesGlobalCLIAndUndoSnapshot(t *testing.T) {
 	home := p0Home(t)
+	claudeHome := filepath.Join(home, "claude-custom")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
 	dir := filepath.Join(home, ".agents", "skills", "foo")
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
 	skillFile := filepath.Join(dir, "SKILL.md")
 	if err := os.WriteFile(skillFile, []byte("---\nname: foo\ndescription: old\n---\nold\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	claudeFile := filepath.Join(claudeHome, "skills", "foo", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(claudeFile), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeFile, []byte("claude old"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	writeGlobalSkillLockFixture(t, home, globalSkillLockEntry{Source: "owner/repo", SourceType: "github", SkillPath: "skills/foo/SKILL.md", SkillFolderHash: strings.Repeat("a", 40)})
@@ -210,6 +219,9 @@ func TestUpdateSkillUsesGlobalCLIAndUndoSnapshot(t *testing.T) {
 		gotExe = executable
 		gotArgs = append([]string(nil), args...)
 		if err := os.WriteFile(skillFile, []byte("---\nname: foo\ndescription: new\n---\nnew\n"), 0600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(claudeFile, []byte("claude new"), 0600); err != nil {
 			return err
 		}
 		return os.WriteFile(lockPath, []byte(`{"version":1,"skills":{"foo":{"source":"owner/repo","sourceType":"github","skillPath":"skills/foo/SKILL.md","skillFolderHash":"`+strings.Repeat("b", 40)+`"}}}`), 0600)
@@ -241,6 +253,10 @@ func TestUpdateSkillUsesGlobalCLIAndUndoSnapshot(t *testing.T) {
 	lockNow, err := os.ReadFile(lockPath)
 	if err != nil || string(lockNow) != string(oldLock) {
 		t.Fatalf("undo did not restore lock: %q %v", lockNow, err)
+	}
+	claudeNow, err := os.ReadFile(claudeFile)
+	if err != nil || string(claudeNow) != "claude old" {
+		t.Fatalf("undo did not restore CLAUDE_CONFIG_DIR copy: %q %v", claudeNow, err)
 	}
 }
 
