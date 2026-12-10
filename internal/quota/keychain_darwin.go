@@ -3,11 +3,16 @@
 package quota
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
+	"os/exec"
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -142,11 +147,11 @@ func macKeychainData(data []byte) uintptr {
 	return macCFDataCreate(0, &data[0], len(data))
 }
 
-// writeMacKeychainSecret updates an existing generic-password item in process.
-// It deliberately does not create missing items: a newly created item would
-// trust this application rather than Codex, so auto mode keeps file-backed
-// logins instead of performing a migration Codex cannot read.
-func writeMacKeychainSecret(service, account, text string) error {
+// updateMacKeychainSecret updates an existing generic-password item in
+// process. It deliberately does not create missing items: a newly created
+// item would trust this application rather than Codex, so auto mode keeps
+// file-backed logins instead of performing a migration Codex cannot read.
+func updateMacKeychainSecret(service, account, text string) error {
 	if service == "" || account == "" || text == "" || strings.ContainsRune(service, 0) || strings.ContainsRune(account, 0) {
 		return errors.New("keychain item is incomplete")
 	}
@@ -178,6 +183,43 @@ func writeMacKeychainSecret(service, account, text string) error {
 	runtime.KeepAlive(secretBytes)
 	if status != 0 {
 		return fmt.Errorf("keychain update status %d", status)
+	}
+	return nil
+}
+
+// MacKeychainWriteHelperCommand is the hidden command main uses for the
+// short-lived write helper. Keeping the Security call in a child lets the
+// parent bound a keychain approval wait; the credential itself is stdin only.
+const MacKeychainWriteHelperCommand = "__aum-macos-keychain-write"
+
+const maxMacKeychainSecretBytes = 8 * 1024 * 1024
+
+// RunMacKeychainWriteHelper is the child side of MacKeychainWriteHelperCommand.
+func RunMacKeychainWriteHelper(args []string, input io.Reader) error {
+	if len(args) != 2 {
+		return errors.New("keychain helper arguments are invalid")
+	}
+	secret, err := io.ReadAll(io.LimitReader(input, maxMacKeychainSecretBytes+1))
+	if err != nil || len(secret) == 0 || len(secret) > maxMacKeychainSecretBytes {
+		return errors.New("keychain secret is invalid")
+	}
+	return updateMacKeychainSecret(args[0], args[1], string(secret))
+}
+
+func writeMacKeychainSecret(service, account, text string) error {
+	executable, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, executable, MacKeychainWriteHelperCommand, service, account)
+	cmd.Stdin = strings.NewReader(text)
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return errors.New("keychain approval timed out")
+		}
+		return errors.New("keychain update failed")
 	}
 	return nil
 }
