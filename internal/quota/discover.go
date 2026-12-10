@@ -420,12 +420,15 @@ func Discover(allowKeychain bool) []Account {
 		label := map[string]string{"claude": "Claude", "codex": "Codex", "grok": "Grok", "antigravity": "Antigravity"}[p]
 		d, _ := readDoc(path)
 		secureCodex := false
-		if p == "codex" && codexSecureStoreConfigured() && (runtime.GOOS != "darwin" || allowKeychain) {
+		if p == "codex" && codexSecureStoreConfigured() {
 			mode, _ := codexStoreConfig()
-			if secure, found, err := readCodexSecureAuth(codexBaseDir()); err == nil && found {
-				d = secure
-				secureCodex = true
-			} else if mode == "keyring" {
+			if runtime.GOOS != "darwin" || allowKeychain {
+				if secure, found, err := readCodexSecureAuth(codexBaseDir()); err == nil && found {
+					d = secure
+					secureCodex = true
+				}
+			}
+			if !secureCodex && mode == "keyring" {
 				d = object{}
 			}
 		}
@@ -645,11 +648,16 @@ func loadAccountSource(a Account) (object, string, error) {
 		d, e := readAntigravityStateToken(a.source)
 		return d, a.source, e
 	}
-	if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() && (runtime.GOOS != "darwin" || KeychainAllowed()) {
+	if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() {
 		mode, _ := codexStoreConfig()
-		secure, found, secureErr := readCodexSecureAuth(codexBaseDir())
-		if found {
-			return secure, a.source, nil
+		var secure object
+		var found bool
+		var secureErr error
+		if runtime.GOOS != "darwin" || KeychainAllowed() {
+			secure, found, secureErr = readCodexSecureAuth(codexBaseDir())
+			if found {
+				return secure, a.source, nil
+			}
 		}
 		if mode == "keyring" {
 			if secureErr != nil {
@@ -814,6 +822,13 @@ func (a Account) WriteCredential(d object) error {
 	default:
 		if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() {
 			base := codexBaseDir()
+			mode, _ := codexStoreConfig()
+			if runtime.GOOS == "darwin" && !KeychainAllowed() {
+				if mode == "keyring" {
+					return errors.New("Codex keychain access is not enabled")
+				}
+				return atomicWrite(a.source, d)
+			}
 			secureErr := writeCodexSecureAuth(base, d)
 			if secureErr == nil {
 				// A readable auth.json fallback wins when the secure entry is absent;
@@ -821,7 +836,6 @@ func (a Account) WriteCredential(d object) error {
 				_ = os.Remove(codexAuthPath(base))
 				return nil
 			}
-			mode, _ := codexStoreConfig()
 			if mode != "auto" {
 				return secureErr
 			}
