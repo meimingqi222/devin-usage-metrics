@@ -382,11 +382,13 @@ func traeRFC3339Millis(seconds int64) string {
 }
 
 func updateTraeAuth(doc, existing object, provider string) object {
-	auth := cloneObject(obj(doc["auth_raw"]))
-	if len(auth) == 0 {
-		auth = object{}
+	incoming := cloneObject(obj(doc["auth_raw"]))
+	if len(incoming) == 0 {
+		incoming = object{}
 	}
-	auth = mergeMissingObjects(auth, existing)
+	incomingAccount := cloneObject(obj(incoming["account"]))
+	incomingUserRegion := cloneObject(obj(incoming["userRegion"]))
+	auth := mergeMissingObjects(incoming, existing)
 	access := str(doc["access_token"])
 	refresh := str(doc["refresh_token"])
 	auth["token"] = access
@@ -429,7 +431,10 @@ func updateTraeAuth(doc, existing object, provider string) object {
 	if str(auth["authClientId"]) == "" {
 		auth["authClientId"] = traeIntlClientID
 	}
-	account := cloneObject(obj(auth["account"]))
+	account := mergeMissingObjects(incomingAccount, obj(existing["account"]))
+	if len(account) == 0 {
+		account = cloneObject(obj(auth["account"]))
+	}
 	if username := str(doc["nickname"]); username != "" {
 		account["username"] = username
 	} else if str(account["username"]) == "" {
@@ -458,10 +463,24 @@ func updateTraeAuth(doc, existing object, provider string) object {
 	if _, ok := account["loginScope"]; !ok {
 		account["loginScope"] = "trae"
 	}
-	for _, key := range []string{"avatar_url", "description", "storeCountryCode", "storeCountrySrc"} {
-		if _, ok := account[key]; !ok {
-			account[key] = ""
+	// These profile fields can live either on the auth root or inside the
+	// nested account in official captures. Write the resolved value even when
+	// it is empty; otherwise a sparse target inherits the outgoing account's
+	// profile through the merge above.
+	for _, item := range []struct {
+		key  string
+		path [][]string
+	}{
+		{"avatar_url", [][]string{{"AvatarUrl"}, {"avatar_url"}, {"account", "avatar_url"}}},
+		{"description", [][]string{{"Description"}, {"description"}, {"account", "description"}}},
+		{"storeCountryCode", [][]string{{"StoreCountry"}, {"storeCountry"}, {"account", "storeCountryCode"}}},
+		{"storeCountrySrc", [][]string{{"StoreCountrySrc"}, {"storeCountrySrc"}, {"account", "storeCountrySrc"}}},
+	} {
+		value := pickString(auth, item.path...)
+		if value == "" {
+			value = str(account[item.key])
 		}
+		account[item.key] = value
 	}
 	region := pickString(auth,
 		[]string{"account", "storeRegion"}, []string{"storeRegion"}, []string{"loginRegion"},
@@ -479,11 +498,15 @@ func updateTraeAuth(doc, existing object, provider string) object {
 		}
 	}
 	account["storeRegion"] = region
-	if tag := strings.ToLower(str(doc["usertag_raw"])); tag != "" {
-		account["userTag"] = tag
+	userTag := strings.ToLower(str(doc["usertag_raw"]))
+	if userTag == "" {
+		// Official Trae payloads use row as the default tag rather than an
+		// empty string.
+		userTag = "row"
 	}
+	account["userTag"] = userTag
 	auth["account"] = account
-	userRegion := cloneObject(obj(auth["userRegion"]))
+	userRegion := mergeMissingObjects(incomingUserRegion, obj(existing["userRegion"]))
 	userRegion["region"] = region
 	userRegion["_aiRegion"] = region
 	auth["userRegion"] = userRegion
@@ -497,6 +520,14 @@ func updateTraeAuth(doc, existing object, provider string) object {
 		auth["authDomain"] = "www.trae.ai"
 	}
 	auth["authClientId"] = traeIntlClientID
+	// Trae treats these as optional legacy mirrors. Keep them when the
+	// official auth object had them, but do not introduce new copies.
+	if _, existed := auth["region"]; existed {
+		auth["region"] = region
+	}
+	if _, existed := auth["aiRegion"]; existed {
+		auth["aiRegion"] = region
+	}
 	return auth
 }
 
