@@ -52,13 +52,31 @@ func readWorkBuddyAccount(provider, path string) (object, error) {
 		return nil, errors.New("invalid WorkBuddy login JSON")
 	}
 	international := provider == "workbuddyai"
-	if wbContainsEncrypted(session) {
+	encrypted := wbContainsEncrypted(session)
+	rootFields := object{}
+	if encrypted {
+		for _, name := range wbRootTokenFields {
+			if wbContainsEncrypted(session[name]) {
+				rootFields[name] = true
+			}
+		}
 		session, err = wbDecodeSession(session, international)
 		if err != nil {
 			return nil, err
 		}
 	}
 	doc := canonicalTencentSession(session)
+	if encrypted {
+		// Capture decrypts the session for quota and identity use, but the
+		// writer still needs to know the official file's native envelope when
+		// the live file is absent or signed out. Root token copies are only
+		// encrypted in some domestic layouts, so remember their field names
+		// without retaining any ciphertext.
+		doc["workbuddy_encrypted"] = true
+		if len(rootFields) > 0 {
+			doc["workbuddy_root_encrypted"] = rootFields
+		}
+	}
 	if str(doc["access_token"]) == "" {
 		return nil, errors.New("WorkBuddy login has no access token")
 	}
@@ -214,11 +232,11 @@ func writeWorkBuddyAccount(provider, path string, doc object) error {
 	international := provider == "workbuddyai"
 	var existingRaw []byte
 	var existing object
-	encrypted := false
+	encrypted := doc["workbuddy_encrypted"] == true
 	if b, err := os.ReadFile(path); err == nil {
 		existingRaw = b
 		if json.Unmarshal(b, &existing) == nil {
-			encrypted = wbContainsEncrypted(existing)
+			encrypted = wbContainsEncrypted(existing) || doc["workbuddy_encrypted"] == true
 			if encrypted {
 				if decoded, err := wbDecodeSession(existing, international); err == nil {
 					existing = decoded
@@ -240,6 +258,13 @@ func writeWorkBuddyAccount(provider, path string, doc object) error {
 		var err error
 		template := object{}
 		_ = json.Unmarshal(existingRaw, &template)
+		if len(template) == 0 {
+			if rootFields := obj(doc["workbuddy_root_encrypted"]); rootFields != nil {
+				for name := range rootFields {
+					template[name] = object{"$wbEncrypted": 1}
+				}
+			}
+		}
 		written, err = wbEncodeSession(session, template, international)
 		if err != nil {
 			return err
