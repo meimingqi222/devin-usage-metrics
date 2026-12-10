@@ -38,6 +38,8 @@ func fixtureHome(t *testing.T) {
 	t.Setenv("USERPROFILE", h)
 	t.Setenv("APPDATA", filepath.Join(h, ".config"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Cleanup(ForgetTestCredential)
 	registry.Lock()
 	registry.m = map[string]*entry{}

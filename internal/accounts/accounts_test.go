@@ -24,10 +24,12 @@ func fixture(t *testing.T) string {
 	h := t.TempDir()
 	for k, v := range map[string]string{
 		"HOME": h, "USERPROFILE": h,
-		"APPDATA":         filepath.Join(h, "appdata"),
-		"XDG_CONFIG_HOME": filepath.Join(h, "config"),
-		"XDG_CACHE_HOME":  filepath.Join(h, "cache"),
-		"USER":            "tester",
+		"APPDATA":           filepath.Join(h, "appdata"),
+		"XDG_CONFIG_HOME":   filepath.Join(h, "config"),
+		"XDG_CACHE_HOME":    filepath.Join(h, "cache"),
+		"USER":              "tester",
+		"CODEX_HOME":        "",
+		"CLAUDE_CONFIG_DIR": "",
 	} {
 		t.Setenv(k, v)
 	}
