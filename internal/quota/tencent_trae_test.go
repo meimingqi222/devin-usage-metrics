@@ -238,6 +238,12 @@ func TestParseTraeQuotaNestedQuotaAndCNExpressSelection(t *testing.T) {
 	}
 }
 
+func TestTraeCNCreditBaseProductIncludesProPlusPack(t *testing.T) {
+	if !traeCNCreditBaseProduct(5) {
+		t.Fatal("product type 5 should be member credits")
+	}
+}
+
 func TestParseTraeQuotaUsesCNCreditsModel(t *testing.T) {
 	usage := object{"user_entitlement_pack_list": []any{
 		object{"product_type": float64(100), "display_desc": "CNExpress", "usage": object{"credits_amount": float64(250)}, "entitlement_base_info": object{"product_type": float64(100), "quota": object{"credits_limit": float64(1000)}, "end_time": float64(1800000000)}},

@@ -542,7 +542,7 @@ func traePackHasCreditEvidence(pack object) bool {
 
 func traeCNCreditBaseProduct(product int64) bool {
 	switch product {
-	case 0, 1, 4, 6, 8, 9, 100:
+	case 0, 1, 4, 5, 6, 8, 9, 100:
 		return true
 	}
 	return false
