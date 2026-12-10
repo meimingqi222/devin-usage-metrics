@@ -367,9 +367,10 @@ func costWithPrice(t model.Turn, p Price, ok bool) (float64, bool) {
 		return (i*p.Input + o*p.Output + r*p.CacheRead + t.CacheCreation5mTokens*p.CacheWrite + t.CacheCreation1hTokens*p.Input*2) / 1e6, true
 	}
 	p = p.ForPrompt(i + r + w)
-	// Google quotes no cache-write price for Gemini; estimate first processing
-	// at the input rate rather than leaving the turn unpriced.
-	if t.Agent == model.Antigravity && p.MissingCacheWrite && p.Source == "google" {
+	// Google and DeepSeek quote cache-hit and cache-miss input rates rather
+	// than a cache-write premium; estimate first processing at the input rate
+	// rather than leaving the turn unpriced.
+	if p.MissingCacheWrite && ((t.Agent == model.Antigravity && p.Source == "google") || p.Source == "deepseek") {
 		i += w
 		w = 0
 	}
