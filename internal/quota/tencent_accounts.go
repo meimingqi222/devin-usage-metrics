@@ -262,6 +262,9 @@ func tencentCapturedAuth(doc object) object {
 	session := obj(doc["session"])
 	if auth := obj(session["auth"]); auth != nil {
 		out := cloneObject(auth)
+		// Nested auth is authoritative over root mirrors. Fold its snake-case
+		// fields first so those mirrors can only fill genuinely missing values.
+		normalizeTencentAuthAliases(out)
 		// Some desktop layouts keep login fields at the root even when a
 		// nested auth object exists. Those root values belong to the selected
 		// capture, so use them as fallbacks without consulting the live store.
@@ -271,7 +274,6 @@ func tencentCapturedAuth(doc object) object {
 		} {
 			mergeMissing(out, key, session[key])
 		}
-		normalizeTencentAuthAliases(out)
 		return out
 	}
 	if session != nil && (session["accessToken"] != nil || session["access_token"] != nil || session["refreshToken"] != nil || session["refresh_token"] != nil) {
