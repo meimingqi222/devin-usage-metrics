@@ -1134,7 +1134,7 @@ func backupAntigravityStateDBs() {
 }
 
 func writeAntigravityStateDB(ctx context.Context, path string, oauthEntry []byte, userStatus, email string) error {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	db, err := sqlite.Open(ctx, path, sqlite.OpenOptions{})
 	if err != nil {

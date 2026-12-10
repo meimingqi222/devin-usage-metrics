@@ -276,3 +276,22 @@ func TestTruncatedAccountNameShowsInFull(t *testing.T) {
 	}
 	capture(t, tt, "go-account-name-tooltip")
 }
+
+func TestAddedProvidersHaveTitlesAndRealLogos(t *testing.T) {
+	want := map[string]string{
+		"workbuddy":   "WorkBuddy",
+		"workbuddyai": "WorkBuddy AI",
+		"codebuddy":   "CodeBuddy",
+		"codebuddycn": "CodeBuddy CN",
+		"trae":        "Trae",
+		"traecn":      "Trae CN",
+	}
+	for provider, title := range want {
+		if got := providerTitle(provider); got != title {
+			t.Errorf("providerTitle(%q) = %q, want %q", provider, got, title)
+		}
+		if providerLogos[providerName(provider)] == nil {
+			t.Errorf("provider %q has no logo", provider)
+		}
+	}
+}

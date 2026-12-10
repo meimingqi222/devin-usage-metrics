@@ -1,6 +1,10 @@
 package desktop
 
-import "github.com/egoist/mygo/ui"
+import (
+	_ "embed"
+
+	"github.com/egoist/mygo/ui"
+)
 
 // Provider logos and line icons from the quota redesign. Logos keep their
 // own colors (ui.Image); line icons take the text color (ui.Icon).
@@ -19,11 +23,35 @@ const (
 	externalLinkSVG    = `<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>`
 )
 
+//go:embed provider-icons/workbuddy.svg
+var workbuddyLogoSVG []byte
+
+//go:embed provider-icons/codebuddy.svg
+var codebuddyLogoSVG []byte
+
+//go:embed provider-icons/trae.svg
+var traeLogoSVG []byte
+
 var (
 	requeryIcon, resetIcon, checkIcon = svgIcon(refreshSVG), svgIcon(resetSVG), svgIcon(checkSVG)
 	warningIcon, minusIcon            = svgIcon(warningSVG), svgIcon(minusSVG)
 	copyIcon, externalLinkIcon        = svgIcon(copySVG), svgIcon(externalLinkSVG)
-	providerLogos                     = map[string]*ui.SVG{"Claude": svgIcon(claudeLogoSVG), "Devin": svgIcon(devinLogoSVG), "Antigravity": svgIcon(antigravityLogoSVG), "Grok": svgIcon(grokLogoSVG), "Codex": svgIcon(openAILogoSVG)}
+	workbuddyLogo                     = ui.MustParseSVG(workbuddyLogoSVG)
+	codebuddyLogo                     = ui.MustParseSVG(codebuddyLogoSVG)
+	traeLogo                          = ui.MustParseSVG(traeLogoSVG)
+	providerLogos                     = map[string]*ui.SVG{
+		"Claude":       svgIcon(claudeLogoSVG),
+		"Devin":        svgIcon(devinLogoSVG),
+		"Antigravity":  svgIcon(antigravityLogoSVG),
+		"Grok":         svgIcon(grokLogoSVG),
+		"Codex":        svgIcon(openAILogoSVG),
+		"WorkBuddy":    workbuddyLogo,
+		"WorkBuddy AI": workbuddyLogo,
+		"CodeBuddy":    codebuddyLogo,
+		"CodeBuddy CN": codebuddyLogo,
+		"Trae":         traeLogo,
+		"Trae CN":      traeLogo,
+	}
 )
 
 func svgIcon(s string) *ui.SVG { return ui.MustParseSVG([]byte(s)) }

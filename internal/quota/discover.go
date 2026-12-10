@@ -509,6 +509,44 @@ func Discover(allowKeychain bool) []Account {
 			out = append(out, Account{p + "-local", p, label, path})
 		}
 	}
+	for _, spec := range []struct {
+		provider, label string
+		path            func(string) string
+		read            func(string, string) (object, error)
+	}{
+		{"workbuddy", "WorkBuddy", workBuddyAuthPath, readWorkBuddyAccount},
+		{"workbuddyai", "WorkBuddy AI", workBuddyAuthPath, readWorkBuddyAccount},
+		{"codebuddy", "CodeBuddy", codeBuddyStatePath, readCodeBuddyAccount},
+		{"codebuddycn", "CodeBuddy CN", codeBuddyStatePath, readCodeBuddyAccount},
+		{"trae", "Trae", traeStoragePath, readTraeAccount},
+		{"traecn", "Trae CN", traeStoragePath, readTraeAccount},
+	} {
+		if !allowKeychain && runtime.GOOS != "windows" && (spec.provider == "codebuddy" || spec.provider == "codebuddycn") {
+			// Reading these Electron secrets first unlocks the macOS keychain or
+			// Linux Secret Service. Honor the same consent gate as the other
+			// OS credential stores; Windows DPAPI raises no user prompt.
+			continue
+		}
+		path := spec.path(spec.provider)
+		if path == "" || !exists(path) {
+			continue
+		}
+		doc, err := spec.read(spec.provider, path)
+		if err != nil || str(doc["access_token"]) == "" {
+			continue
+		}
+		label := spec.label
+		if email := str(doc["email"]); email != "" {
+			label = email
+		} else if nickname := str(doc["nickname"]); nickname != "" {
+			label = nickname
+		} else if uid := str(doc["uid"]); uid != "" {
+			label = uid
+		} else if uid := str(doc["user_id"]); uid != "" {
+			label = uid
+		}
+		out = append(out, Account{spec.provider + "-local", spec.provider, label, path})
+	}
 	if token, org := devinCLI(); token != "" && org != "" {
 		cred, _ := devinCLIPaths()
 		out = append(out, Account{"devin-cli", "devin", "Devin CLI", devinCLISourcePrefix + cred})
@@ -651,6 +689,25 @@ func loadAccountSource(a Account) (object, string, error) {
 		d, e := readAntigravityStateToken(a.source)
 		return d, a.source, e
 	}
+	if isTencentProvider(a.Provider) || isTraeProvider(a.Provider) {
+		switch a.Provider {
+		case "workbuddy", "workbuddyai":
+			if a.source == workBuddyAuthPath(a.Provider) {
+				d, e := readWorkBuddyAccount(a.Provider, a.source)
+				return d, a.source, e
+			}
+		case "codebuddy", "codebuddycn":
+			if a.source == codeBuddyStatePath(a.Provider) {
+				d, e := readCodeBuddyAccount(a.Provider, a.source)
+				return d, a.source, e
+			}
+		case "trae", "traecn":
+			if a.source == traeStoragePath(a.Provider) {
+				d, e := readTraeAccount(a.Provider, a.source)
+				return d, a.source, e
+			}
+		}
+	}
 	if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() {
 		mode, _ := codexStoreConfig()
 		var secure object
@@ -727,6 +784,8 @@ func (a Account) ReadOnlyReason() string {
 			return ""
 		}
 		return "this Devin account is quota-only; add a Devin CLI account to switch"
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
+		return ""
 	case "claude", "codex", "antigravity", "grok":
 		if a.Provider == "antigravity" && a.CredentialKind() == "vscdb" {
 			// Antigravity's state database is the store this app reads and
@@ -821,6 +880,12 @@ func (a Account) WriteCredential(d object) error {
 		return keyWriteDoc(a.Provider, strings.TrimPrefix(a.source, "keychain:"), d)
 	case strings.HasPrefix(a.source, "stored:"):
 		return errors.New("this account store is read-only")
+	case a.Provider == "workbuddy" || a.Provider == "workbuddyai":
+		return writeWorkBuddyAccount(a.Provider, a.source, d)
+	case a.Provider == "codebuddy" || a.Provider == "codebuddycn":
+		return writeCodeBuddyAccount(a.Provider, a.source, d)
+	case a.Provider == "trae" || a.Provider == "traecn":
+		return writeTraeAccount(a.Provider, a.source, d)
 	case filepath.Ext(a.source) == ".vscdb":
 		return WriteAntigravityStateToken(a.source, d)
 	default:

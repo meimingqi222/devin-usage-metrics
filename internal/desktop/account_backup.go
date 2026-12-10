@@ -149,7 +149,7 @@ func (a *App) dropForeignAccountSnapshots() {
 				return
 			}
 			if dropped > 0 {
-				a.accountSync.message = fmt.Sprintf(a.t("Removed %d other device snapshot(s).", "已移除 %d 台其他设备的快照。"), dropped)
+				a.accountSync.message = fmt.Sprintf(a.t("Removed %d other device snapshot(s).", "已移除 %d 个其他设备的快照。"), dropped)
 				a.accountSync.failed = false
 			}
 			a.syncAccounts()
@@ -642,11 +642,14 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 				// and its row below says which account and what to do.
 				status += fmt.Sprintf(a.t(" · %d account(s) not synced", " · %d 个账号未同步"), n)
 			}
+			if st.result.V2Unsupported {
+				status += a.t(" · update the sync server for new providers", " · 升级同步服务后才能同步新 Provider")
+			}
 		}
 		color := c.Theme().TextMuted
 		if st.failed {
 			color = quotaRose
-		} else if st.enabled && !st.lastAt.IsZero() && len(st.result.Skipped) > 0 {
+		} else if st.enabled && !st.lastAt.IsZero() && (len(st.result.Skipped) > 0 || st.result.V2Unsupported) {
 			color = quotaAmber
 		}
 
@@ -724,6 +727,9 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 					if r.Protected > 0 {
 						ui.Text(c, a.t("Accounts currently in use were left untouched. They will update after you switch accounts.", "正在使用的账号保持原登录，切换后会继续同步更新。")).FontSize(10.5).TextColor(c.Theme().TextMuted)
 					}
+				}
+				if st.result.V2Unsupported {
+					ui.Text(c, a.t("This server still uses the v1 account protocol. Devin, Claude Code, Codex, Antigravity and Grok keep syncing; WorkBuddy, CodeBuddy and Trae sync after the server is upgraded.", "当前同步服务仍使用 v1 账号协议。Devin、Claude Code、Codex、Antigravity 和 Grok 会继续同步；升级服务端后才会同步 WorkBuddy、CodeBuddy 和 Trae。")).FontSize(10.5).TextColor(quotaAmber)
 				}
 				ui.Text(c, a.t("Saved account changes sync automatically, about once a minute while the app runs.", "同步只管理保存的账号，应用运行期间每分钟左右自动同步一次。")).FontSize(10.5).TextColor(faint(c.Theme()))
 				ui.Text(c, a.t("Your current agent sign-ins stay unchanged.", "Agent 当前的登录不会被切换。")).FontSize(10.5).TextColor(faint(c.Theme()))

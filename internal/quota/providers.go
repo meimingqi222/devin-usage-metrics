@@ -26,6 +26,12 @@ func fetch(ctx context.Context, a Account) (Result, error) {
 	if a.Provider == "devin" {
 		return fetchDevinAccount(ctx, a)
 	}
+	if isTencentProvider(a.Provider) {
+		return fetchTencentQuota(ctx, a, true)
+	}
+	if isTraeProvider(a.Provider) {
+		return fetchTraeQuota(ctx, a, true)
+	}
 	l, e := openLogin(a)
 	if e != nil {
 		return Result{}, e

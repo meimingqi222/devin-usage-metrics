@@ -280,7 +280,7 @@ func resourceKind(p string) string {
 	if p == "/v1/objects" || strings.HasPrefix(p, "/v1/objects?") {
 		return "object_list"
 	}
-	for _, prefix := range []string{"v3-head-", "v2-head-", "v3-manifest-", "v2-generation-", "v3-block-", "v3-session-", "v2-object-", "device-", accountPrefix} {
+	for _, prefix := range []string{"v3-head-", "v2-head-", "v3-manifest-", "v2-generation-", "v3-block-", "v3-session-", "v2-object-", "device-", accountV1Prefix, accountV2Prefix} {
 		if strings.HasPrefix(p, "/v1/objects/"+prefix) {
 			return strings.TrimSuffix(prefix, "-")
 		}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +26,8 @@ type accountServerFixture struct {
 	objects         map[string][]byte
 	writes, deletes int
 	capable         bool
+	noV2            bool
+	failV2          bool
 }
 
 func (s *accountServerFixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -40,7 +43,11 @@ func (s *accountServerFixture) serve(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		io.WriteString(w, `{"account_backups":1}`)
+		if s.noV2 {
+			io.WriteString(w, `{"account_backups":1}`)
+		} else {
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1}`)
+		}
 	case r.URL.Path == "/v1/objects":
 		names := []string{}
 		for name := range s.objects {
@@ -50,6 +57,10 @@ func (s *accountServerFixture) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
 		name := strings.TrimPrefix(r.URL.Path, "/v1/objects/")
 		if r.Method == "PUT" {
+			if s.failV2 && strings.HasPrefix(name, accountV2Prefix) {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
 			s.objects[name], _ = io.ReadAll(r.Body)
 			s.writes++
 			w.WriteHeader(http.StatusNoContent)
@@ -354,7 +365,7 @@ func TestDeleteOwnAccountSnapshotAndUnreadable(t *testing.T) {
 	}
 	kept := len(cloud.objects)
 	cloud.mu.Unlock()
-	if kept != 2 {
+	if kept != 4 {
 		t.Fatalf("readable snapshots were deleted: %d", kept)
 	}
 	if dropped, err := DropUnreadableAccountSnapshots(context.Background(), "incorrect-password", ""); !errors.Is(err, accounts.ErrBackupPassword) || dropped != 0 {
@@ -363,7 +374,7 @@ func TestDeleteOwnAccountSnapshotAndUnreadable(t *testing.T) {
 	if err := DeleteAccountSnapshot(context.Background(), "v3-head-deadbeef.json"); err == nil {
 		t.Fatal("usage object name was accepted")
 	}
-	own, err := accountSnapshotName()
+	ownNames, err := accountSnapshotNames()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,8 +383,10 @@ func TestDeleteOwnAccountSnapshotAndUnreadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	cloud.mu.Lock()
-	if _, ok := cloud.objects[own]; !ok {
-		t.Fatal("enabled sync still deleted this device snapshot")
+	for _, own := range ownNames {
+		if _, ok := cloud.objects[own]; !ok {
+			t.Fatal("enabled sync still deleted this device snapshot")
+		}
 	}
 	cloud.mu.Unlock()
 	if err := SaveAccountSyncConfig(AccountSyncConfig{}); err != nil {
@@ -384,10 +397,12 @@ func TestDeleteOwnAccountSnapshotAndUnreadable(t *testing.T) {
 	}
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	if _, ok := cloud.objects[own]; ok {
-		t.Fatal("this device's snapshot remains after DeleteOwn")
+	for _, own := range ownNames {
+		if _, ok := cloud.objects[own]; ok {
+			t.Fatal("this device's snapshot remains after DeleteOwn")
+		}
 	}
-	if cloud.deletes < 2 {
+	if cloud.deletes < 3 {
 		t.Fatalf("expected deletes, got %d", cloud.deletes)
 	}
 }
@@ -407,19 +422,272 @@ func TestDropForeignAccountSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	dropped, err := DropForeignAccountSnapshots(context.Background())
-	if err != nil || dropped != 1 {
+	if err != nil || dropped != 2 {
 		t.Fatalf("drop foreign: dropped=%d err=%v", dropped, err)
 	}
-	own, err := accountSnapshotName()
+	ownNames, err := accountSnapshotNames()
 	if err != nil {
 		t.Fatal(err)
 	}
 	cloud.mu.Lock()
 	defer cloud.mu.Unlock()
-	if len(cloud.objects) != 1 {
-		t.Fatalf("want 1 snapshot, got %d", len(cloud.objects))
+	if len(cloud.objects) != 2 {
+		t.Fatalf("want 2 snapshots, got %d", len(cloud.objects))
 	}
-	if _, ok := cloud.objects[own]; !ok {
-		t.Fatal("this device's snapshot was deleted")
+	for _, own := range ownNames {
+		if _, ok := cloud.objects[own]; !ok {
+			t.Fatal("this device's snapshot was deleted")
+		}
+	}
+}
+
+func TestAccountSyncPublishesV1LegacyAndV2FullSnapshots(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "dual-version-device")
+	claudeProfile, err := store.Add("claude", map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "legacy@example.com", "accessToken": "private-claude-access", "refreshToken": "private-claude-refresh"}}, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	workbuddyProfile, err := store.Add("workbuddy", map[string]any{"email": "workbuddy@example.com", "uid": "workbuddy-user", "access_token": "private-workbuddy-access", "refresh_token": "private-workbuddy-refresh"}, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	openBackups := func() (accounts.Backup, accounts.Backup) {
+		t.Helper()
+		cloud.mu.Lock()
+		objects := make(map[string][]byte, len(cloud.objects))
+		for name, raw := range cloud.objects {
+			objects[name] = append([]byte(nil), raw...)
+		}
+		cloud.mu.Unlock()
+		if len(objects) != 2 {
+			t.Fatalf("want one v1 and one v2 object, got %d", len(objects))
+		}
+		var v1, v2 accounts.Backup
+		for name, raw := range objects {
+			b, err := accounts.OpenBackup(raw, accountTestPassword)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch {
+			case strings.HasPrefix(name, accountV1Prefix):
+				v1 = b
+			case strings.HasPrefix(name, accountV2Prefix):
+				v2 = b
+			default:
+				t.Fatalf("unexpected object %q", name)
+			}
+		}
+		return v1, v2
+	}
+	providerSet := func(b accounts.Backup) map[string]bool {
+		out := map[string]bool{}
+		for _, entry := range b.Entries {
+			out[entry.Provider] = true
+		}
+		return out
+	}
+	v1, v2 := openBackups()
+	if got := providerSet(v1); !got["claude"] || got["workbuddy"] || len(got) != 1 {
+		t.Fatalf("v1 providers: %+v", got)
+	}
+	if got := providerSet(v2); !got["claude"] || !got["workbuddy"] || len(got) != 2 {
+		t.Fatalf("v2 providers: %+v", got)
+	}
+
+	if err := store.Remove("claude", claudeProfile.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Remove("workbuddy", workbuddyProfile.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); err != nil {
+		t.Fatal(err)
+	}
+	v1, v2 = openBackups()
+	hasDeleted := func(b accounts.Backup, provider string) bool {
+		for key := range b.Deleted {
+			if strings.HasPrefix(key, provider+"/") {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasDeleted(v1, "claude") || hasDeleted(v1, "workbuddy") {
+		t.Fatalf("v1 tombstones: %+v", v1.Deleted)
+	}
+	if !hasDeleted(v2, "claude") || !hasDeleted(v2, "workbuddy") {
+		t.Fatalf("v2 tombstones: %+v", v2.Deleted)
+	}
+}
+
+func TestAccountSyncMergesLegacyV1AndNewProviderV2Snapshots(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "mixed-version-device")
+	now := time.Now().UnixNano()
+	legacy := accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: "claude", ModifiedAt: now, Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "old-client@example.com", "accessToken": "private-old-client-access", "refreshToken": "private-old-client-refresh"}}}}}
+	legacyRaw, err := accounts.SealBackup(legacy, accountTestPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	full := accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: "workbuddy", ModifiedAt: now, Credential: map[string]any{"email": "new-client@example.com", "uid": "new-client-user", "access_token": "private-new-client-access", "refresh_token": "private-new-client-refresh"}}}}
+	fullRaw, err := accounts.SealBackup(full, accountTestPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.mu.Lock()
+	cloud.objects[accountV1Prefix+strings.Repeat("a", 64)+".json"] = legacyRaw
+	cloud.objects[accountV2Prefix+strings.Repeat("b", 64)+".json"] = fullRaw
+	cloud.mu.Unlock()
+
+	result, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 2 || len(store.List()) != 2 {
+		t.Fatalf("mixed snapshots not imported: %+v error=%v", result, err)
+	}
+	seen := map[string]bool{}
+	for _, p := range store.List() {
+		seen[p.Provider] = true
+	}
+	if !seen["claude"] || !seen["workbuddy"] {
+		t.Fatalf("mixed snapshot providers: %+v", seen)
+	}
+
+	ownNames, err := accountSnapshotNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.mu.Lock()
+	ownV2 := append([]byte(nil), cloud.objects[ownNames[1]]...)
+	cloud.mu.Unlock()
+	if len(ownV2) == 0 {
+		t.Fatal("own v2 snapshot missing")
+	}
+	published, err := accounts.OpenBackup(ownV2, accountTestPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers := map[string]bool{}
+	for _, entry := range published.Entries {
+		providers[entry.Provider] = true
+	}
+	if !providers["claude"] || !providers["workbuddy"] {
+		t.Fatalf("republished v2 providers: %+v", providers)
+	}
+}
+
+func TestAccountSyncDeviceCapCountsVersionedObjectsTogether(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "device-cap-device")
+	cloud.mu.Lock()
+	for i := 0; i < 65; i++ {
+		digest := hash([]byte("foreign-device-" + strconv.Itoa(i)))
+		cloud.objects[accountV1Prefix+digest+".json"] = []byte("not encrypted")
+		cloud.objects[accountV2Prefix+digest+".json"] = []byte("not encrypted")
+	}
+	cloud.mu.Unlock()
+	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); !errors.Is(err, ErrTooManyDevices) {
+		t.Fatalf("65 dual-version devices: %v", err)
+	}
+}
+
+func TestAccountSyncFallsBackToV1OnOlderServer(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true, noV2: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "v1-fallback-device")
+	addSyncAccount(t, store, "legacy-fallback@example.com", "private-legacy-fallback")
+	if _, err := store.Add("workbuddy", map[string]any{"email": "v2-waiting@example.com", "uid": "v2-waiting-user", "access_token": "private-v2-waiting-access", "refresh_token": "private-v2-waiting-refresh"}, "file"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.V2Unsupported {
+		t.Fatal("v1-only server was not reported")
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if len(cloud.objects) != 1 {
+		t.Fatalf("fallback wrote %d objects", len(cloud.objects))
+	}
+	for name, raw := range cloud.objects {
+		if !strings.HasPrefix(name, accountV1Prefix) {
+			t.Fatalf("fallback wrote unsupported object %q", name)
+		}
+		b, err := accounts.OpenBackup(raw, accountTestPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		providers := map[string]bool{}
+		for _, entry := range b.Entries {
+			providers[entry.Provider] = true
+		}
+		if !providers["claude"] || providers["workbuddy"] {
+			t.Fatalf("fallback v1 providers: %+v", providers)
+		}
+	}
+}
+
+func TestAccountSyncAppliesLegacyMergeWhenRedundantV2WriteFails(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true, failV2: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "legacy-quota-device")
+	remote := accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: "claude", ModifiedAt: time.Now().UnixNano(), Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "remote-legacy@example.com", "accessToken": "private-remote-legacy-access", "refreshToken": "private-remote-legacy-refresh"}}}}}
+	raw, err := accounts.SealBackup(remote, accountTestPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.mu.Lock()
+	cloud.objects[accountV1Prefix+strings.Repeat("c", 64)+".json"] = raw
+	cloud.mu.Unlock()
+
+	result, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 1 || len(store.List()) != 1 {
+		t.Fatalf("legacy merge was not applied: %+v", result)
+	}
+	ownNames, err := accountSnapshotNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if len(cloud.objects[ownNames[0]]) == 0 {
+		t.Fatal("legacy snapshot was not written")
+	}
+	if len(cloud.objects[ownNames[1]]) != 0 {
+		t.Fatal("failed redundant v2 snapshot unexpectedly exists")
+	}
+}
+
+func TestAccountSyncReportsV2WriteFailureWhenItCarriesNewProviders(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true, failV2: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "v2-quota-device")
+	if _, err := store.Add("workbuddy", map[string]any{"email": "v2-quota@example.com", "uid": "v2-quota-user", "access_token": "private-v2-quota-access", "refresh_token": "private-v2-quota-refresh"}, "file"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, "")
+	var status APIStatusError
+	if !errors.As(err, &status) || status.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("new-provider v2 write failure was hidden: %v", err)
 	}
 }
