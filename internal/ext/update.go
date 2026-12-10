@@ -155,8 +155,8 @@ func fetchGitHubTreeBranch(ctx context.Context, owner, repo, ref string) (github
 	return out, nil
 }
 
-func skillFolderHash(tree githubRepoTree, skillPath string) string {
-	folder := strings.ReplaceAll(skillPath, "\\", "/")
+func resolveSkillFolder(tree githubRepoTree, skillPath string) (hash, folder string) {
+	folder = strings.ReplaceAll(skillPath, "\\", "/")
 	folder = strings.TrimSuffix(folder, "/")
 	lower := strings.ToLower(folder)
 	if lower == "skill.md" {
@@ -165,26 +165,51 @@ func skillFolderHash(tree githubRepoTree, skillPath string) string {
 		folder = folder[:len(folder)-len("/skill.md")]
 	}
 	if folder == "" {
-		return tree.SHA
+		return tree.SHA, ""
 	}
 	for _, item := range tree.Items {
 		if item.Type == "tree" && item.Path == folder {
-			return item.SHA
+			return item.SHA, item.Path
 		}
 	}
 	folder = strings.ToLower(folder)
-	matched := ""
+	matched, matchedPath := "", ""
 	count := 0
 	for _, item := range tree.Items {
 		if item.Type == "tree" && strings.ToLower(item.Path) == folder {
-			matched = item.SHA
+			matched, matchedPath = item.SHA, item.Path
 			count++
 		}
 	}
 	if count == 1 {
-		return matched
+		return matched, matchedPath
 	}
-	return ""
+	return "", ""
+}
+
+func skillFolderHash(tree githubRepoTree, skillPath string) string {
+	hash, _ := resolveSkillFolder(tree, skillPath)
+	return hash
+}
+
+func skillFolderHasSkillMD(tree githubRepoTree, folder string) bool {
+	for _, item := range tree.Items {
+		if item.Type != "blob" {
+			continue
+		}
+		name := item.Path
+		if folder != "" {
+			prefix := folder + "/"
+			if !strings.HasPrefix(name, prefix) {
+				continue
+			}
+			name = strings.TrimPrefix(name, prefix)
+		}
+		if !strings.Contains(name, "/") && strings.EqualFold(name, "skill.md") {
+			return true
+		}
+	}
+	return false
 }
 
 // CheckSkillUpdates checks only rows the global npx skills lock can prove are
@@ -220,8 +245,8 @@ func CheckSkillUpdates(ctx context.Context, rows []SkillRow) map[string]UpdateIn
 			continue
 		}
 		for _, item := range items {
-			latest := skillFolderHash(tree, item.entry.SkillPath)
-			if latest == "" {
+			latest, folder := resolveSkillFolder(tree, item.entry.SkillPath)
+			if latest == "" || !skillFolderHasSkillMD(tree, folder) {
 				continue
 			}
 			info := out[item.name]

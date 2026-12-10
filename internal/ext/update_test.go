@@ -115,7 +115,7 @@ func TestCheckSkillUpdatesUsesGitHubTreeHash(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"sha":  strings.Repeat("c", 40),
-			"tree": []map[string]string{{"path": "skills/foo", "type": "tree", "sha": newHash}},
+			"tree": []map[string]string{{"path": "skills/foo", "type": "tree", "sha": newHash}, {"path": "skills/foo/SKILL.md", "type": "blob", "sha": strings.Repeat("f", 40)}},
 		})
 	}))
 	defer server.Close()
@@ -268,7 +268,7 @@ func TestCheckSkillUpdatesFallsBackToDefaultBranches(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/repos/owner/repo/git/trees/master":
-			_ = json.NewEncoder(w).Encode(map[string]any{"sha": strings.Repeat("c", 40), "tree": []map[string]string{{"path": "skills/foo", "type": "tree", "sha": newHash}}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": strings.Repeat("c", 40), "tree": []map[string]string{{"path": "skills/foo", "type": "tree", "sha": newHash}, {"path": "skills/foo/SKILL.md", "type": "blob", "sha": strings.Repeat("f", 40)}}})
 		default:
 			http.NotFound(w, r)
 		}
@@ -316,5 +316,28 @@ func TestConsistentRowNPXSpecChecksEveryWorkBuddyCopy(t *testing.T) {
 	write(root2, "1.2.3")
 	if spec, ok := consistentRowNPXSpec(rows[0]); !ok || spec.Version != "1.2.3" {
 		t.Fatalf("consistent WorkBuddy copies rejected: %+v %v", spec, ok)
+	}
+}
+
+func TestCheckSkillUpdatesSkipsDeletedSkillMD(t *testing.T) {
+	home := p0Home(t)
+	writeGlobalSkillLockFixture(t, home, globalSkillLockEntry{Source: "owner/repo", SourceType: "github", SkillPath: "skills/foo/SKILL.md", SkillFolderHash: strings.Repeat("a", 40)})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"sha": strings.Repeat("c", 40),
+			"tree": []map[string]string{
+				{"path": "skills/foo", "type": "tree", "sha": strings.Repeat("b", 40)},
+				{"path": "skills/foo/helper.txt", "type": "blob", "sha": strings.Repeat("d", 40)},
+			},
+		})
+	}))
+	defer server.Close()
+	oldBase := githubAPIBase
+	githubAPIBase = server.URL
+	t.Cleanup(func() { githubAPIBase = oldBase })
+
+	got := CheckSkillUpdates(context.Background(), []SkillRow{{Name: "foo"}})
+	if info := got["foo"]; info.Checked || info.Available {
+		t.Fatalf("deleted upstream SKILL.md offered an update: %+v", info)
 	}
 }
