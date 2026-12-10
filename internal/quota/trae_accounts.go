@@ -622,6 +622,9 @@ func writeTraeAccount(provider, path string, doc object) error {
 
 	userID := str(doc["user_id"])
 	tag := strings.ToLower(str(doc["usertag_raw"]))
+	if tag == "" {
+		tag = "row"
+	}
 	if userID != "" && tag != "" {
 		values := decodeTraeUserTagMap(str(root[traeUserTagKey]))
 		if values == nil {
