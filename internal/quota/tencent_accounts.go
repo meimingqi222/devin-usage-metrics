@@ -252,6 +252,12 @@ func tencentAccountObject(doc, base object) object {
 	return current
 }
 
+func clearTencentAuthIdentity(auth object) {
+	for _, key := range []string{"email", "mail", "uid", "enterpriseId", "enterprise_id", "enterpriseName", "enterprise_name"} {
+		delete(auth, key)
+	}
+}
+
 func updateTencentSession(doc, base object, international bool) object {
 	root := cloneObject(base)
 	if len(root) == 0 {
@@ -277,6 +283,7 @@ func updateTencentSession(doc, base object, international bool) object {
 		uid = firstString(account, "uid", "id")
 	}
 	auth := cloneObject(obj(root["auth"]))
+	clearTencentAuthIdentity(auth)
 	tokenType := firstString(auth, "tokenType", "token_type")
 	if tokenType == "" {
 		tokenType = "Bearer"

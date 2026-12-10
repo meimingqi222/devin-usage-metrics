@@ -125,6 +125,7 @@ func updateWorkBuddySession(doc, base object, international bool) object {
 	}
 	account := workBuddyAccountObject(doc, root)
 	auth := cloneObject(obj(root["auth"]))
+	clearTencentAuthIdentity(auth)
 	tokenType := firstString(auth, "tokenType", "token_type")
 	if tokenType == "" {
 		tokenType = "Bearer"

@@ -244,6 +244,7 @@ func TestUpdateTencentSessionDropsOutgoingIdentityAndTenant(t *testing.T) {
 	base := object{
 		"uid": "old-uid", "email": "old@example.com", "enterpriseId": "old-tenant",
 		"account": object{"uid": "old-uid", "email": "old@example.com", "enterpriseId": "old-tenant", "enterpriseName": "Old tenant"},
+		"auth":    object{"email": "old@example.com", "uid": "old-uid", "enterpriseId": "old-tenant"},
 	}
 	doc := object{"access_token": "new-access", "refresh_token": "new-refresh", "expires_at": expires, "uid": "new-uid", "email": "new@example.com"}
 	session := updateTencentSession(doc, base, true)
@@ -253,6 +254,20 @@ func TestUpdateTencentSessionDropsOutgoingIdentityAndTenant(t *testing.T) {
 	account := obj(session["account"])
 	if account["uid"] != "new-uid" || account["email"] != "new@example.com" || account["enterpriseId"] != "" || account["enterpriseName"] != "" {
 		t.Fatalf("account = %#v", account)
+	}
+	auth := obj(session["auth"])
+	if auth["email"] != nil || auth["uid"] != nil || auth["enterpriseId"] != nil {
+		t.Fatalf("stale auth identity retained: %#v", auth)
+	}
+}
+
+func TestUpdateTencentSessionDropsOutgoingAuthEmailWhenTargetHasNone(t *testing.T) {
+	base := object{"auth": object{"email": "old@example.com"}}
+	doc := object{"access_token": "new-access", "refresh_token": "new-refresh", "uid": "new-uid"}
+	session := updateTencentSession(doc, base, true)
+	canonical := canonicalTencentSession(session)
+	if canonical["email"] != "" {
+		t.Fatalf("outgoing email read back: %#v", canonical["email"])
 	}
 }
 
