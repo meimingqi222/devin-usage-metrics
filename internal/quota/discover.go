@@ -552,7 +552,7 @@ func SetKeychainAllowed(b bool) error {
 	return atomicWrite(configPath("quota-prefs.json"), object{"keychain_allowed": b})
 }
 func MacOSMayHaveKeychainAccounts() bool {
-	return runtime.GOOS == "darwin" && (dirExists(homePath(".claude")) || dirExists(homePath(".gemini/antigravity")) || dirExists(homePath(".gemini/config")))
+	return runtime.GOOS == "darwin" && (dirExists(homePath(".claude")) || dirExists(codexBaseDir()) || dirExists(homePath(".gemini/antigravity")) || dirExists(homePath(".gemini/config")))
 }
 func dirExists(p string) bool { s, e := os.Stat(p); return e == nil && s.IsDir() }
 func credentialIdentity(a Account) string {
