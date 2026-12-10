@@ -27,6 +27,8 @@ const (
 	winCredUnavailableReason = "credential manager item unavailable"
 )
 
+var errWinCredNotFound = errors.New(winCredUnavailableReason)
+
 type winCredential struct {
 	Flags              uint32
 	Type               uint32
@@ -48,8 +50,11 @@ func winCredRead(target string) ([]byte, error) {
 		return nil, err
 	}
 	var cred *winCredential
-	r, _, _ := procCredReadW.Call(uintptr(unsafe.Pointer(name)), credTypeGeneric, 0, uintptr(unsafe.Pointer(&cred)))
+	r, _, callErr := procCredReadW.Call(uintptr(unsafe.Pointer(name)), credTypeGeneric, 0, uintptr(unsafe.Pointer(&cred)))
 	if r == 0 {
+		if errno, ok := callErr.(syscall.Errno); ok && errno == 1168 {
+			return nil, errWinCredNotFound
+		}
 		return nil, errors.New(winCredUnavailableReason)
 	}
 	defer procCredFree.Call(uintptr(unsafe.Pointer(cred)))

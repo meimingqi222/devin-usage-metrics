@@ -24,10 +24,12 @@ func fixture(t *testing.T) string {
 	h := t.TempDir()
 	for k, v := range map[string]string{
 		"HOME": h, "USERPROFILE": h,
-		"APPDATA":         filepath.Join(h, "appdata"),
-		"XDG_CONFIG_HOME": filepath.Join(h, "config"),
-		"XDG_CACHE_HOME":  filepath.Join(h, "cache"),
-		"USER":            "tester",
+		"APPDATA":           filepath.Join(h, "appdata"),
+		"XDG_CONFIG_HOME":   filepath.Join(h, "config"),
+		"XDG_CACHE_HOME":    filepath.Join(h, "cache"),
+		"USER":              "tester",
+		"CODEX_HOME":        "",
+		"CLAUDE_CONFIG_DIR": "",
 	} {
 		t.Setenv(k, v)
 	}
@@ -123,6 +125,21 @@ func TestCaptureAndSwitchClaude(t *testing.T) {
 		t.Fatalf("active account wrong: %+v", second)
 	}
 
+	credentialPath := filepath.Join(h, ".claude", ".credentials.json")
+	raw, err := os.ReadFile(credentialPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var liveDoc map[string]any
+	if err := json.Unmarshal(raw, &liveDoc); err != nil {
+		t.Fatal(err)
+	}
+	liveDoc["clientState"] = map[string]any{"seen": true}
+	raw, _ = json.Marshal(liveDoc)
+	if err := os.WriteFile(credentialPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := s.Switch("claude", work.ID, live(t, "claude")); err != nil {
 		t.Fatal(err)
 	}
@@ -130,8 +147,20 @@ func TestCaptureAndSwitchClaude(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["organizationUuid"] != "org-1" || got["claudeAiOauth"].(map[string]any)["refreshToken"] != "r1" {
+	if got["organizationUuid"] != "org-1" || got["claudeAiOauth"].(map[string]any)["refreshToken"] != "r1" || got["clientState"] == nil {
 		t.Fatalf("switch wrote the wrong document: %#v", got)
+	}
+	globalRaw, err := os.ReadFile(filepath.Join(h, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var global map[string]any
+	if err := json.Unmarshal(globalRaw, &global); err != nil {
+		t.Fatal(err)
+	}
+	oauthAccount, _ := global["oauthAccount"].(map[string]any)
+	if oauthAccount["emailAddress"] != "work@example.com" || global["hasCompletedOnboarding"] != true {
+		t.Fatalf("switch wrote the wrong Claude global config: %#v", global)
 	}
 	if _, err := os.Stat(filepath.Join(testConfig(t), "devin-usage-metrics", "accounts-switch.json")); !os.IsNotExist(err) {
 		t.Fatal("switch journal was not cleared")
@@ -165,6 +194,59 @@ func TestCaptureAndSwitchClaude(t *testing.T) {
 	}
 	if err := s.Remove("claude", home.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestClaudeSwitchUsesCustomConfigHome(t *testing.T) {
+	h := fixture(t)
+	claudeHome := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
+	write(t, claudeHome, ".credentials.json", claudeDoc("work@example.com", "org-1", "a1", "r1"))
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reconcile(quota.Discover(false)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, claudeHome, ".credentials.json", claudeDoc("home@example.com", "org-2", "a2", "r2"))
+	profiles, err := s.Reconcile(quota.Discover(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var work Profile
+	for _, p := range profiles {
+		if p.Email == "work@example.com" {
+			work = p
+		}
+	}
+	if work.ID == "" {
+		t.Fatalf("work profile missing: %+v", profiles)
+	}
+	if err := s.Switch("claude", work.ID, live(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := live(t, "claude").CredentialDoc()
+	if err != nil || got["organizationUuid"] != "org-1" {
+		t.Fatalf("custom-home credential was not switched: %#v %v", got, err)
+	}
+	globalRaw, err := os.ReadFile(filepath.Join(claudeHome, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var global map[string]any
+	if err := json.Unmarshal(globalRaw, &global); err != nil {
+		t.Fatal(err)
+	}
+	oauthAccount, _ := global["oauthAccount"].(map[string]any)
+	if oauthAccount["emailAddress"] != "work@example.com" {
+		t.Fatalf("custom-home global config wrong: %#v", global)
+	}
+	if _, err := os.Stat(filepath.Join(h, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatal("switch wrote metadata to the default config home")
+	}
+	if _, err := os.Stat(filepath.Join(h, ".claude", ".credentials.json")); !os.IsNotExist(err) {
+		t.Fatal("switch used the default credential home")
 	}
 }
 

@@ -741,6 +741,11 @@ func (s *Store) Switch(provider, id string, live quota.Account) error {
 	// Adapt before stripping our naming fields: the keychain shape carries
 	// the account's email as id_token_email, as the client writes it.
 	targetDoc = adaptCredential(provider, targetDoc, target.Kind, live.CredentialKind())
+	claudeOAuth := map[string]any(nil)
+	if provider == "claude" {
+		claudeOAuth = claudeSwitchOAuthInfo(targetDoc)
+		targetDoc = mergeClaudeCredential(before, targetDoc)
+	}
 	targetDoc = switchDocument(provider, targetDoc)
 	j := journalFile{Version: 1, Provider: provider, Target: id, BeforeHash: beforeHash, TargetHash: docHash(targetDoc), At: time.Now().Unix()}
 	if err := s.writeJournal(j); err != nil {
@@ -762,6 +767,14 @@ func (s *Store) Switch(provider, id string, live quota.Account) error {
 			_ = os.Remove(s.journalPath())
 		}
 		return fmt.Errorf("%w: %w", errWriteFailed, err)
+	}
+	if provider == "claude" {
+		if err := writeClaudeGlobalOAuth(claudeOAuth); err != nil {
+			if missingBefore || live.WriteCredential(before) == nil {
+				_ = os.Remove(s.journalPath())
+			}
+			return fmt.Errorf("%w: update Claude account metadata: %w", errWriteFailed, err)
+		}
 	}
 	after, err := live.CredentialDoc()
 	if err != nil || readBackHash(provider, live.CredentialKind(), after) != readBackHash(provider, live.CredentialKind(), targetDoc) {
@@ -887,9 +900,21 @@ func (s *Store) Reapply(provider, id string, live quota.Account) error {
 		return err
 	}
 	doc = adaptCredential(provider, doc, target.Kind, live.CredentialKind())
+	claudeOAuth := map[string]any(nil)
+	if provider == "claude" {
+		claudeOAuth = claudeSwitchOAuthInfo(doc)
+		if before, err := live.CredentialDoc(); err == nil {
+			doc = mergeClaudeCredential(before, doc)
+		}
+	}
 	doc = switchDocument(provider, doc)
 	if err := live.WriteCredential(doc); err != nil {
 		return err
+	}
+	if provider == "claude" {
+		if err := writeClaudeGlobalOAuth(claudeOAuth); err != nil {
+			return fmt.Errorf("update Claude account metadata: %w", err)
+		}
 	}
 	after, err := live.CredentialDoc()
 	if err != nil || readBackHash(provider, live.CredentialKind(), after) != readBackHash(provider, live.CredentialKind(), doc) {
@@ -1610,9 +1635,10 @@ func (s *Store) claudeEmailAcceptableLocked(email string, doc map[string]any) bo
 	if email == "" {
 		return false
 	}
-	// Switching Claude in this app rewrites .credentials.json without
-	// touching ~/.claude.json, which keeps the previous account's
-	// oauthAccount until Claude Code updates it. Never attribute that
+	// Older versions rewrote .credentials.json without touching
+	// ~/.claude.json, so an existing installation can still carry the
+	// previous account's oauthAccount until this app or Claude Code updates
+	// it. Never attribute that
 	// leftover email to a different saved copy's tokens. The strongest
 	// witness is the active marker itself: when the profile this app just
 	// switched in still holds these tokens, the file is stale by
@@ -1641,25 +1667,115 @@ func (s *Store) claudeEmailAcceptableLocked(email string, doc map[string]any) bo
 	return !(hasNamedOwner && hasUnnamedTokenMatch)
 }
 
+// claudeGlobalConfigPath follows Claude Code's config layout as mirrored by
+// cockpit-tools: a custom CLAUDE_CONFIG_DIR uses its own .claude.json unless
+// a legacy .config.json already exists; the default login lives in
+// ~/.claude.json, beside rather than inside ~/.claude.
+func claudeGlobalConfigPath() string {
+	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
+		legacy := filepath.Join(dir, ".config.json")
+		if _, err := os.Stat(legacy); err == nil {
+			return legacy
+		}
+		return filepath.Join(dir, ".claude.json")
+	}
+	return filepath.Join(homeDir(), ".claude.json")
+}
+
+func writeClaudeGlobalOAuth(info map[string]any) error {
+	path := claudeGlobalConfigPath()
+	doc := map[string]any{}
+	if b, err := os.ReadFile(path); err == nil {
+		if err := json.Unmarshal(b, &doc); err != nil {
+			return fmt.Errorf("read Claude config: %w", err)
+		}
+	}
+	if len(info) > 0 {
+		out := make(map[string]any, len(info))
+		for key, value := range info {
+			out[key] = value
+		}
+		doc["oauthAccount"] = out
+	} else {
+		delete(doc, "oauthAccount")
+	}
+	doc["hasCompletedOnboarding"] = true
+	b, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return err
+	}
+	return writePrivate(path, append(b, '\n'))
+}
+
+// claudeSwitchOAuthInfo is the account metadata Claude Code keeps outside
+// .credentials.json. Saved copies prefer the trimmed oauthAccount captured
+// from .claude.json; older copies fall back to claims inside claudeAiOauth.
+func claudeSwitchOAuthInfo(doc map[string]any) map[string]any {
+	info := map[string]any{}
+	for _, key := range []string{"emailAddress", "accountUuid", "organizationUuid"} {
+		if value := str(obj(doc["oauthAccount"])[key]); value != "" {
+			info[key] = value
+		}
+	}
+	oauth := obj(doc["claudeAiOauth"])
+	if str(info["emailAddress"]) == "" {
+		if value := str(oauth["emailAddress"]); value != "" {
+			info["emailAddress"] = value
+		}
+	}
+	if str(info["accountUuid"]) == "" {
+		if value := str(oauth["accountUuid"]); value != "" {
+			info["accountUuid"] = value
+		}
+	}
+	if len(info) == 0 {
+		return nil
+	}
+	return info
+}
+
+// mergeClaudeCredential replaces only claudeAiOauth in the live credential
+// document, preserving the other keys Claude Code wrote there. cockpit-tools
+// uses the same injection shape; writing a stale captured wrapper back whole
+// can drop client state that appeared after the copy was taken.
+func mergeClaudeCredential(before, target map[string]any) map[string]any {
+	oauth := obj(target["claudeAiOauth"])
+	if oauth == nil {
+		return target
+	}
+	out := make(map[string]any, len(target)+len(before)+1)
+	for key, value := range target {
+		out[key] = value
+	}
+	for key, value := range before {
+		switch key {
+		case "claudeAiOauth", "oauthAccount", "organizationUuid", "accountUuid", "email":
+			continue
+		}
+		out[key] = value
+	}
+	out["claudeAiOauth"] = oauth
+	return out
+}
+
 func claudeProfileEmail() string {
 	return str(claudeProfileOAuthAccount()["emailAddress"])
 }
 
 // claudeProfileOAuthAccount reads the identity object .claude.json holds for
-// the signed-in account, trimmed to the identity fields. The object can be
-// stale after an app-driven switch (that path rewrites .credentials.json
-// without touching .claude.json), so callers must gate it through
-// claudeEmailAcceptableLocked before trusting any of it.
+// the signed-in account, trimmed to the identity fields. Installations
+// switched by older versions can still hold a stale object, so callers must
+// gate it through claudeEmailAcceptableLocked before trusting any of it.
 func claudeProfileOAuthAccount() map[string]any {
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		return claudeJSONOAuthAccount(filepath.Join(dir, ".claude.json"))
+	if info := claudeJSONOAuthAccount(claudeGlobalConfigPath()); info != nil {
+		return info
+	}
+	if strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")) != "" {
+		return nil
 	}
 	home := homeDir()
 	if home == "" {
 		return nil
-	}
-	if info := claudeJSONOAuthAccount(filepath.Join(home, ".claude.json")); info != nil {
-		return info
 	}
 	return claudeJSONOAuthAccount(filepath.Join(home, ".claude", ".claude.json"))
 }
@@ -1904,14 +2020,16 @@ func switchDocument(provider string, doc map[string]any) map[string]any {
 	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
 		return doc
 	}
-	if _, ok := doc["email"]; !ok {
+	stripOAuth := provider == "claude" && doc["oauthAccount"] != nil
+	if _, ok := doc["email"]; !ok && !stripOAuth {
 		return doc
 	}
 	out := make(map[string]any, len(doc))
 	for k, v := range doc {
-		if k != "email" {
-			out[k] = v
+		if k == "email" || stripOAuth && k == "oauthAccount" {
+			continue
 		}
+		out[k] = v
 	}
 	return out
 }

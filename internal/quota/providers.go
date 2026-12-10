@@ -254,7 +254,7 @@ func (l *oauthLogin) refresh(ctx context.Context) error {
 		if current, _, ce := loadAccountSource(a); ce != nil || refreshTokenOf(a.Provider, current) != rt {
 			return nil
 		}
-		_ = atomicWrite(a.source, l.d)
+		_ = a.WriteCredential(l.d)
 	}
 	return nil
 }

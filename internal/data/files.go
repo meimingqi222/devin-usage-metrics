@@ -22,6 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncdiag"
 )
@@ -197,6 +198,98 @@ func files(d *model.Data, a model.Agent, roots []string, ext string) []string {
 	}
 	return paths
 }
+
+// deepseekFiles selects one canonical generation per Harness session
+// directory. Migrated sessions keep older session.vN artifacts beside the
+// current one; reading every match would count the same model calls again.
+func deepseekFiles(d *model.Data, a model.Agent, roots []string) []string {
+	type candidate struct {
+		path    string
+		version int
+		mtime   int64
+	}
+	byDir := map[string][]candidate{}
+	seen := map[string]bool{}
+	found := false
+	for _, root := range roots {
+		if _, e := os.Stat(root); os.IsNotExist(e) {
+			continue
+		}
+		found = true
+		e := filepath.WalkDir(root, func(p string, entry os.DirEntry, err error) error {
+			if err != nil {
+				fail(d, a, err)
+				return nil
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			version, ok := deepseekLogVersion(entry.Name())
+			if !ok || seen[p] {
+				return nil
+			}
+			seen[p] = true
+			var mtime int64
+			if info, e := entry.Info(); e == nil {
+				mtime = info.ModTime().UnixNano()
+			}
+			dir := filepath.Dir(p)
+			byDir[dir] = append(byDir[dir], candidate{p, version, mtime})
+			return nil
+		})
+		if e != nil {
+			fail(d, a, e)
+		}
+	}
+	if !found {
+		fail(d, a, "data source not found: "+strings.Join(roots, ", "))
+	}
+	var paths []string
+	for _, candidates := range byDir {
+		best := candidates[0]
+		for _, item := range candidates[1:] {
+			if item.version > best.version || item.version == best.version && item.mtime > best.mtime {
+				best = item
+			}
+		}
+		paths = append(paths, best.path)
+	}
+	forgetRemoved(roots, ".jsonl", seen)
+	mtimes := make(map[string]int64, len(paths))
+	for _, candidates := range byDir {
+		for _, item := range candidates {
+			mtimes[item.path] = item.mtime
+		}
+	}
+	sort.Slice(paths, func(i, j int) bool {
+		if mtimes[paths[i]] != mtimes[paths[j]] {
+			return mtimes[paths[i]] > mtimes[paths[j]]
+		}
+		return paths[i] < paths[j]
+	})
+	if len(paths) > 20000 {
+		fail(d, a, "session file limit exceeded (20000)")
+		paths = paths[:20000]
+	}
+	return paths
+}
+
+func deepseekLogVersion(name string) (int, bool) {
+	name = strings.TrimSuffix(name, ".zstd")
+	if name == "session.jsonl" {
+		return 0, true
+	}
+	if !strings.HasPrefix(name, "session.v") || !strings.HasSuffix(name, ".jsonl") {
+		return 0, false
+	}
+	digits := strings.TrimSuffix(strings.TrimPrefix(name, "session.v"), ".jsonl")
+	if digits == "" || strings.HasPrefix(digits, "0") {
+		return 0, false
+	}
+	version, err := strconv.Atoi(digits)
+	return version, err == nil
+}
+
 func roots(a model.Agent) []string {
 	switch a {
 	case model.Claude:
@@ -212,6 +305,8 @@ func roots(a model.Agent) []string {
 		return ompRoots()
 	case model.Grok:
 		return []string{home(".grok/sessions")}
+	case model.DeepSeek:
+		return []string{filepath.Join(deepseekHome(), "sessions")}
 	case model.WorkBuddy:
 		var r []string
 		for _, k := range []string{"WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR", "WORKBUDDY_DIR"} {
@@ -426,7 +521,8 @@ func titlePrefix(s string) string {
 func forgetRemoved(roots []string, ext string, seen map[string]bool) {
 	decodedFiles.Range(func(key, _ any) bool {
 		p := key.(string)
-		if seen[p] || !strings.HasSuffix(p, ext) {
+		matches := strings.HasSuffix(p, ext) || ext == ".jsonl" && strings.HasSuffix(p, ".jsonl.zstd")
+		if seen[p] || !matches {
 			return true
 		}
 		for _, root := range roots {
@@ -499,7 +595,8 @@ func readLinesContext(ctx context.Context, d *model.Data, a model.Agent, p strin
 		var offset int64
 		h := sha256.New()
 		var prefix hash.Hash
-		if !refresh && ok {
+		compressed := a == model.DeepSeek && strings.HasSuffix(p, ".zstd")
+		if !refresh && ok && !compressed {
 			prefix = appendHash(f, cached, info.Size())
 		}
 		switch {
@@ -528,8 +625,35 @@ func readLinesContext(ctx context.Context, d *model.Data, a model.Agent, p strin
 		}
 		// Read exactly the stat'ed size, so Digest and Size describe the same
 		// bytes even while a writer appends.
-		r := io.NewSectionReader(f, offset, info.Size()-offset)
-		scan := bufio.NewScanner(io.TeeReader(r, h))
+		var scan *bufio.Scanner
+		if compressed {
+			encoded := make([]byte, info.Size())
+			if _, e := io.ReadFull(io.NewSectionReader(f, 0, info.Size()), encoded); e != nil {
+				next.Errors = append(next.Errors, fmt.Errorf("%s: %w", p, e))
+			} else {
+				zr, e := zstd.NewReader(bytes.NewReader(encoded))
+				if e == nil {
+					var plain []byte
+					plain, e = io.ReadAll(zr)
+					zr.Close()
+					if len(plain) > 0 || e == nil {
+						// zstd returns complete records decoded before a torn final
+						// frame together with its error; those records are committed.
+						_, _ = h.Write(plain)
+						scan = bufio.NewScanner(bytes.NewReader(plain))
+					}
+				}
+				if e != nil {
+					next.Errors = append(next.Errors, fmt.Errorf("%s: %w", p, e))
+				}
+			}
+			if scan == nil {
+				scan = bufio.NewScanner(bytes.NewReader(nil))
+			}
+		} else {
+			r := io.NewSectionReader(f, offset, info.Size()-offset)
+			scan = bufio.NewScanner(io.TeeReader(r, h))
+		}
 		scan.Buffer(make([]byte, 65536), 64*1024*1024)
 		for order := len(next.Lines) + 1; scan.Scan(); order++ {
 			raw := scan.Bytes()
@@ -687,6 +811,8 @@ func loadFiles(ctx context.Context, d *model.Data, a model.Agent, refresh bool, 
 func fileSources(d *model.Data, a model.Agent) (paths, tracked []string) {
 	if a == model.Grok {
 		paths = files(d, a, roots(a), "summary.json")
+	} else if a == model.DeepSeek {
+		paths = deepseekFiles(d, a, roots(a))
 	} else {
 		paths = files(d, a, roots(a), ".jsonl")
 	}
@@ -718,6 +844,13 @@ func codexHome() string {
 	return home(".codex")
 }
 
+func deepseekHome() string {
+	if base := os.Getenv("DSH_HOME"); strings.TrimSpace(base) != "" {
+		return base
+	}
+	return home(".dsh")
+}
+
 type codexTurnTrack struct {
 	count    int
 	firstIdx int
@@ -744,6 +877,10 @@ type fileParser struct {
 	codexAskedMs     int64
 	codexTurns       map[string]*codexTurnTrack
 	codexSeen        map[string]bool
+	// DeepSeek Harness session events number turns and steps explicitly.
+	deepseekTurn        float64
+	deepseekTurnStartMs int64
+	deepseekStepStartMs int64
 }
 
 func newFileParser(a model.Agent, p string, sessions map[string]*model.Session) *fileParser {
@@ -790,7 +927,7 @@ func (f *fileParser) line(v obj) {
 		if s := str(first(get(payload, "id"), get(payload, "session_id"))); s != "" {
 			f.id = s
 		}
-	} else if (f.a == model.Pi || f.a == model.Omp || f.a == model.StepCode) && kind == "session" {
+	} else if (f.a == model.Pi || f.a == model.Omp || f.a == model.StepCode || f.a == model.DeepSeek) && kind == "session" {
 		if s := str(v["id"]); s != "" {
 			f.id = s
 		}
@@ -803,6 +940,18 @@ func (f *fileParser) line(v obj) {
 		f.sessions[f.id] = s
 	}
 	at := ts(v["timestamp"])
+	atMs := tsMs(v["timestamp"])
+	if f.a == model.DeepSeek {
+		atMs = tsMs(first(v["time"], v["createdAt"]))
+		if atMs == 0 {
+			firstMs, lastMs := deepseekStreamTimes(get(v, "data", "stream"))
+			atMs = max(firstMs, lastMs)
+		}
+		if atMs == 0 && s.CreatedAt > 0 {
+			atMs = s.CreatedAt * 1000
+		}
+		at = atMs / 1000
+	}
 	if f.a == model.Omp {
 		// OMP stats buckets a turn by message.timestamp (request time) when
 		// present; the entry envelope time is only the write timestamp.
@@ -834,7 +983,6 @@ func (f *fileParser) line(v obj) {
 	if kind == "custom-title" {
 		s.Title = compact(str(v["customTitle"]))
 	}
-	atMs := tsMs(v["timestamp"])
 	t := model.Turn{Agent: f.a, SessionKey: s.Key, CreatedAt: at, ContextStream: f.stream, ContextOrder: f.order - 1}
 	valid := false
 	switch f.a {
@@ -850,6 +998,8 @@ func (f *fileParser) line(v obj) {
 		t, valid = f.omp(v, s, t, kind, m)
 	case model.WorkBuddy:
 		t, valid = f.workBuddy(v, s, t)
+	case model.DeepSeek:
+		t, valid = f.deepseek(v, s, t, kind, atMs)
 	}
 	if valid {
 		f.ordered = append(f.ordered, t)
@@ -1165,6 +1315,139 @@ func (f *fileParser) workBuddy(v obj, s *model.Session, t model.Turn) (model.Tur
 		s.SelectedModel = t.Model
 	}
 	return t, true
+}
+
+func (f *fileParser) deepseek(v obj, s *model.Session, t model.Turn, kind string, atMs int64) (model.Turn, bool) {
+	data := v["data"]
+	turnNo := num(get(data, "turn"))
+	if kind == "turn/start" || kind == "step/start" {
+		// Normalized fixture generations can omit envelope times. A session-header
+		// fallback is useful for bucketing but is not a request start time.
+		timed := tsMs(first(v["time"], v["createdAt"])) != 0
+		if timed && turnNo != f.deepseekTurn {
+			f.deepseekTurn = turnNo
+			f.deepseekTurnStartMs = atMs
+		}
+		if timed && kind == "step/start" {
+			f.deepseekStepStartMs = atMs
+		}
+		return t, false
+	}
+	switch kind {
+	case "user/message":
+		if s.Title == "" {
+			s.Title = text(get(data, "content"))
+		}
+		return t, false
+	case "session/title":
+		if title := strings.TrimSpace(str(get(data, "title"))); title != "" {
+			s.Title = compact(title)
+		}
+		return t, false
+	case "request/header":
+		name := modelName(str(get(data, "header", "config", "provider")), str(get(data, "header", "config", "model")))
+		if name != "unknown" {
+			f.activeModel = name
+			s.SelectedModel = name
+		}
+		return t, false
+	case "request/context":
+		name := modelName(str(get(data, "provider")), str(get(data, "model")))
+		if name != "unknown" {
+			f.activeModel = name
+			s.SelectedModel = name
+		}
+		return t, false
+	}
+	if kind != "assistant/message" && kind != "assistant/attempt" {
+		return t, false
+	}
+	usage := get(data, "usage")
+	if usage == nil {
+		usage = deepseekStreamUsage(get(data, "stream"))
+	}
+	if usage == nil {
+		return t, false
+	}
+	t.InputTokens = num(get(usage, "inputTokens"))
+	t.OutputTokens = num(get(usage, "outputTokens"))
+	t.CacheReadTokens = num(get(usage, "cacheReadTokens"))
+	t.CacheCreationTokens = num(get(usage, "cacheWriteTokens"))
+	if t.InputTokens+t.OutputTokens+t.CacheReadTokens+t.CacheCreationTokens == 0 {
+		return t, false
+	}
+	t.Model = modelName(str(get(data, "message", "source", "provider")), str(get(data, "message", "source", "model")))
+	if t.Model == "unknown" {
+		t.Model = f.activeModel
+	}
+	if t.Model == "" {
+		t.Model = "unknown"
+	}
+	if s.SelectedModel == "" || s.SelectedModel == "unknown" {
+		s.SelectedModel = t.Model
+	}
+	stepNo := num(get(data, "step"))
+	messageID := str(get(data, "message", "id"))
+	if messageID != "" {
+		t.DedupKey = messageID
+	} else {
+		t.DedupKey = fmt.Sprintf("turn:%g:step:%g", turnNo, stepNo)
+	}
+	if kind == "assistant/attempt" {
+		// Failed and retried attempts can share one step and have no message id;
+		// the file order separates them locally while their timestamps remain the
+		// stable part of synchronized identity.
+		t.DedupKey = fmt.Sprintf("attempt:%s:%d", t.DedupKey, f.order)
+	}
+	startMs := f.deepseekStepStartMs
+	if startMs == 0 || turnNo != f.deepseekTurn {
+		startMs = f.deepseekTurnStartMs
+	}
+	first, last := deepseekStreamTimes(get(data, "stream"))
+	if startMs > 0 && first > 0 {
+		t.TTFTMs = max(0, float64(first-startMs))
+	}
+	if startMs > 0 && last > startMs {
+		t.TotalTimeMs = float64(last - startMs)
+	} else if startMs > 0 && atMs > startMs {
+		t.TotalTimeMs = float64(atMs - startMs)
+	}
+	return t, true
+}
+
+func deepseekStreamUsage(stream any) any {
+	items, _ := stream.([]any)
+	var usage any
+	for _, item := range items {
+		if str(get(item, "type")) == "chunk" && str(get(item, "chunk", "type")) == "usage" {
+			usage = get(item, "chunk", "usage")
+		}
+	}
+	return usage
+}
+
+func deepseekStreamTimes(stream any) (first, last int64) {
+	items, _ := stream.([]any)
+	for _, item := range items {
+		at := tsMs(firstNonNil(get(item, "time"), get(item, "time0")))
+		if at <= 0 {
+			continue
+		}
+		if first == 0 || at < first {
+			first = at
+		}
+		last = max(last, at)
+	}
+	return first, last
+}
+
+func firstNonNil(values ...any) any {
+	for _, value := range values {
+		if value != nil {
+			return value
+		}
+	}
+	return nil
 }
 
 // account adds the file's turns to d, dropping any already counted. Claude
