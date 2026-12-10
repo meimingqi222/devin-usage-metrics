@@ -261,6 +261,26 @@ func TestParseTraeQuotaUsesCNCreditsModel(t *testing.T) {
 	}
 }
 
+func TestTencentSessionSwitchDoesNotRetainOutgoingPrivateAuthState(t *testing.T) {
+	doc := object{
+		"access_token": "target-access",
+		"session": object{
+			"account": object{"uid": "target-uid"},
+			"auth":    object{"accessToken": "target-access"},
+		},
+	}
+	base := object{"auth": object{"accessToken": "outgoing-access", "sessionState": "outgoing-session", "scope": "outgoing-scope"}}
+	for name, updated := range map[string]object{
+		"codebuddy": updateTencentSession(doc, base, true),
+		"workbuddy": updateWorkBuddySession(doc, base, false),
+	} {
+		auth := obj(updated["auth"])
+		if auth["sessionState"] != nil || str(auth["accessToken"]) != "target-access" {
+			t.Fatalf("%s auth = %#v", name, auth)
+		}
+	}
+}
+
 func TestUpdateTraeAuthDoesNotInheritOutgoingProfileAliases(t *testing.T) {
 	doc := object{
 		"access_token": "new-access",

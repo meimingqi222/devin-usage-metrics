@@ -288,9 +288,13 @@ func clearTencentAuthIdentity(auth object) {
 }
 
 func updateTencentSession(doc, base object, international bool) object {
-	root := cloneObject(base)
+	// A switch replaces the live session with the target account's captured
+	// session. The live object is only a structural fallback for legacy
+	// sparse captures; using it first would retain the outgoing login's
+	// session state and private auth fields.
+	root := cloneObject(obj(doc["session"]))
 	if len(root) == 0 {
-		root = cloneObject(obj(doc["session"]))
+		root = cloneObject(base)
 	}
 	access := str(doc["access_token"])
 	refresh := str(doc["refresh_token"])

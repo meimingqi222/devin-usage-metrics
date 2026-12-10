@@ -109,9 +109,12 @@ func mergeWorkBuddyAccounts(items []any, current object) []any {
 }
 
 func updateWorkBuddySession(doc, base object, international bool) object {
-	root := cloneObject(base)
+	// Prefer the target capture over the live store for the same reason as
+	// updateTencentSession: outgoing auth/session fields must not survive a
+	// successful account switch.
+	root := cloneObject(obj(doc["session"]))
 	if len(root) == 0 {
-		root = cloneObject(obj(doc["session"]))
+		root = cloneObject(base)
 	}
 	access := str(doc["access_token"])
 	refresh := str(doc["refresh_token"])
