@@ -213,7 +213,9 @@ func skillFolderHasSkillMD(tree githubRepoTree, folder string) bool {
 }
 
 // CheckSkillUpdates checks only rows the global npx skills lock can prove are
-// GitHub-managed. Other rows stay unsupported and quiet.
+// GitHub-managed. Other rows stay unsupported and quiet. The check is
+// intentionally HTTP-only: a skill moved out of its locked path stays quiet
+// rather than cloning repositories to resolve the relocation.
 func CheckSkillUpdates(ctx context.Context, rows []SkillRow) map[string]UpdateInfo {
 	out := map[string]UpdateInfo{}
 	if len(rows) == 0 {
