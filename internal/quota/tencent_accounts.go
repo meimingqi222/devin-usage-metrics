@@ -261,7 +261,17 @@ func readCodeBuddyAccount(provider, statePath string) (object, error) {
 func tencentCapturedAuth(doc object) object {
 	session := obj(doc["session"])
 	if auth := obj(session["auth"]); auth != nil {
-		return cloneObject(auth)
+		out := cloneObject(auth)
+		// Some desktop layouts keep login fields at the root even when a
+		// nested auth object exists. Those root values belong to the selected
+		// capture, so use them as fallbacks without consulting the live store.
+		for _, key := range []string{
+			"sessionState", "scope", "domain", "tokenType", "expiresAt", "expiresIn",
+			"refreshExpiresAt", "refreshExpiresIn", "lastRefreshTime",
+		} {
+			mergeMissing(out, key, session[key])
+		}
+		return out
 	}
 	if session != nil && (session["accessToken"] != nil || session["access_token"] != nil || session["refreshToken"] != nil || session["refresh_token"] != nil) {
 		return cloneObject(session)

@@ -308,6 +308,21 @@ func TestUpdateWorkBuddySessionPreservesLiveAccountListAndTokenLayout(t *testing
 	}
 }
 
+func TestUpdateWorkBuddySessionUsesTargetRootLoginState(t *testing.T) {
+	doc := object{
+		"access_token": "target-access",
+		"session": object{
+			"sessionState": "target-session", "scope": "target-scope",
+			"auth": object{"accessToken": "target-access"},
+		},
+	}
+	base := object{"sessionState": "outgoing-session", "scope": "outgoing-scope"}
+	updated := updateWorkBuddySession(doc, base, false)
+	if updated["sessionState"] != "target-session" || updated["scope"] != "target-scope" {
+		t.Fatalf("root login state = %#v", updated)
+	}
+}
+
 func TestUpdateTencentSessionDropsOutgoingTokenAliases(t *testing.T) {
 	base := object{
 		"access_token": "outgoing-access", "refresh_token": "outgoing-refresh",
