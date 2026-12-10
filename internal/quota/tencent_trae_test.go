@@ -261,6 +261,32 @@ func TestParseTraeQuotaUsesCNCreditsModel(t *testing.T) {
 	}
 }
 
+func TestUpdateWorkBuddySessionPreservesLiveAccountListAndTokenLayout(t *testing.T) {
+	doc := object{
+		"access_token": "target-access", "uid": "target-uid",
+		"session": object{
+			"accessToken": "target-access",
+			"accounts":    []any{object{"uid": "stale-capture-account"}},
+			"auth":        object{"accessToken": "target-access"},
+		},
+	}
+	base := object{
+		"auth":     object{"accessToken": "outgoing-access", "sessionState": "outgoing-session"},
+		"accounts": []any{object{"uid": "new-live-account"}},
+	}
+	updated := updateWorkBuddySession(doc, base, false)
+	if updated["accessToken"] != nil {
+		t.Fatalf("switch introduced a root accessToken copy: %#v", updated["accessToken"])
+	}
+	accounts := arr(updated["accounts"])
+	if len(accounts) != 2 || str(obj(accounts[0])["uid"]) != "new-live-account" {
+		t.Fatalf("accounts = %#v", accounts)
+	}
+	if obj(updated["auth"])["sessionState"] != nil {
+		t.Fatalf("auth inherited outgoing session state: %#v", obj(updated["auth"]))
+	}
+}
+
 func TestTencentSessionSwitchDoesNotRetainOutgoingPrivateAuthState(t *testing.T) {
 	doc := object{
 		"access_token": "target-access",

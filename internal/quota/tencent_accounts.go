@@ -250,6 +250,20 @@ func readCodeBuddyAccount(provider, statePath string) (object, error) {
 	return parseTencentSessionText(raw)
 }
 
+// tencentCapturedAuth returns the selected account's auth object. Unlike the
+// live store, it is safe to carry forward unknown auth fields: they describe
+// the same login being switched to.
+func tencentCapturedAuth(doc object) object {
+	session := obj(doc["session"])
+	if auth := obj(session["auth"]); auth != nil {
+		return cloneObject(auth)
+	}
+	if session != nil && (session["accessToken"] != nil || session["access_token"] != nil || session["refreshToken"] != nil || session["refresh_token"] != nil) {
+		return cloneObject(session)
+	}
+	return object{}
+}
+
 func mergeMissing(dst object, key string, value any) {
 	if value == nil {
 		return
@@ -261,7 +275,10 @@ func mergeMissing(dst object, key string, value any) {
 }
 
 func tencentAccountObject(doc, base object) object {
-	current := cloneObject(obj(base["account"]))
+	current := cloneObject(obj(obj(doc["session"])["account"]))
+	if len(current) == 0 {
+		current = cloneObject(obj(base["account"]))
+	}
 	// Identity and tenant fields belong to the selected account. Never fill
 	// them from the outgoing session: an enterprise sign-out followed by a
 	// personal sign-in would otherwise keep querying the old tenant.
@@ -288,13 +305,12 @@ func clearTencentAuthIdentity(auth object) {
 }
 
 func updateTencentSession(doc, base object, international bool) object {
-	// A switch replaces the live session with the target account's captured
-	// session. The live object is only a structural fallback for legacy
-	// sparse captures; using it first would retain the outgoing login's
-	// session state and private auth fields.
-	root := cloneObject(obj(doc["session"]))
+	// Keep the live root layout, but derive auth/profile data from the target
+	// capture. This hybrid avoids leaking outgoing per-login state while also
+	// avoiding the introduction of token copies the live store never had.
+	root := cloneObject(base)
 	if len(root) == 0 {
-		root = cloneObject(base)
+		root = cloneObject(obj(doc["session"]))
 	}
 	access := str(doc["access_token"])
 	refresh := str(doc["refresh_token"])
@@ -315,7 +331,7 @@ func updateTencentSession(doc, base object, international bool) object {
 	if uid == "" {
 		uid = firstString(account, "uid", "id")
 	}
-	auth := cloneObject(obj(root["auth"]))
+	auth := tencentCapturedAuth(doc)
 	clearTencentAuthIdentity(auth)
 	tokenType := firstString(auth, "tokenType", "token_type")
 	if tokenType == "" {
