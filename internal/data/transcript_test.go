@@ -1,10 +1,14 @@
 package data_test
 
 import (
+	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/meimingqi222/devin-usage-metrics/internal/data"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 )
@@ -119,5 +123,60 @@ opts:
 	}
 	if _, _, err := data.Transcript(context.Background(), model.Session{Agent: model.Codex, Key: "codex/gone", ID: "gone"}, d.FileSessions); err != data.ErrNoTranscript {
 		t.Fatalf("missing file: %v", err)
+	}
+}
+
+func TestTranscriptDeepSeek(t *testing.T) {
+	h := env(t)
+	write(t, h, ".dsh/sessions/--project--/ds/session.v4.jsonl", `{"type":"session","version":4,"id":"ds","createdAt":1700000000000,"cwd":"/project","isSeeded":false,"delegationDepth":0}
+{"type":"user/message","time":1700000000010,"data":{"id":"u1","role":"user","source":{"kind":"user"},"content":[{"type":"text","text":"run echo"}]}}
+{"type":"user/message","time":1700000000011,"data":{"id":"ctx","role":"user","source":{"kind":"runtime-context"},"content":[{"type":"text","text":"injected context"}]}}
+{"type":"assistant/message","time":1700000000020,"data":{"turn":1,"step":1,"message":{"id":"a1","role":"assistant","source":{"kind":"model","provider":"deepseek-official","model":"deepseek-v4-flash"},"content":[{"type":"reasoning","text":"inspect first"},{"type":"tool-call","id":"c1","name":"bash","arguments":"{\"command\":\"echo SNAPSHOT_OK\"}"}]},"usage":{"inputTokens":10,"outputTokens":3}}}
+{"type":"tool/result","time":1700000000021,"data":{"turn":1,"step":1,"message":{"role":"tool","content":[{"type":"text","text":"SNAPSHOT_OK"}]}}}
+{"type":"assistant/message","time":1700000000030,"data":{"turn":1,"step":2,"message":{"id":"a2","role":"assistant","source":{"kind":"model","provider":"deepseek-official","model":"deepseek-v4-flash"},"content":[{"type":"text","text":"DONE"}]},"usage":{"inputTokens":11,"outputTokens":1}}}
+`)
+	d := data.Load(model.DeepSeek, 0, 1800000000, true)
+	parts, _, err := data.Transcript(context.Background(), sessionOf(t, d, "ds"), d.FileSessions)
+	want := `U=run echo | T=inspect first | C:bash=command: echo SNAPSHOT_OK | R=SNAPSHOT_OK | A=DONE`
+	if err != nil || summary(parts) != want {
+		t.Fatalf("deepseek: %v\ngot  %s\nwant %s", err, summary(parts), want)
+	}
+	if !data.TranscriptSupported(model.DeepSeek) {
+		t.Fatal("DeepSeek transcripts must be supported")
+	}
+}
+
+func TestTranscriptDeepSeekZstd(t *testing.T) {
+	h := env(t)
+	parts := [][]byte{
+		[]byte("{\"type\":\"session\",\"version\":4,\"id\":\"ztr\",\"createdAt\":1700000000000,\"cwd\":\"/project\"}\n"),
+		[]byte("{\"type\":\"user/message\",\"time\":1700000000010,\"data\":{\"id\":\"u\",\"source\":{\"kind\":\"user\"},\"content\":[{\"type\":\"text\",\"text\":\"hello compressed\"}]}}\n{\"type\":\"assistant/message\",\"time\":1700000000020,\"data\":{\"turn\":1,\"step\":1,\"message\":{\"id\":\"a\",\"source\":{\"kind\":\"model\",\"provider\":\"deepseek-official\",\"model\":\"deepseek-v4-flash\"},\"content\":[{\"type\":\"text\",\"text\":\"compressed reply\"}]},\"usage\":{\"inputTokens\":1,\"outputTokens\":1}}}\n"),
+	}
+	var compressed []byte
+	for _, part := range parts {
+		var buf bytes.Buffer
+		w, err := zstd.NewWriter(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write(part); err != nil {
+			t.Fatal(err)
+		}
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		compressed = append(compressed, buf.Bytes()...)
+	}
+	p := filepath.Join(h, ".dsh/sessions/--project--/ztr/session.v4.jsonl.zstd")
+	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, compressed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := data.Load(model.DeepSeek, 0, 1800000000, true)
+	transcript, _, err := data.Transcript(context.Background(), sessionOf(t, d, "ztr"), d.FileSessions)
+	if err != nil || summary(transcript) != "U=hello compressed | A=compressed reply" {
+		t.Fatalf("compressed deepseek transcript: %v %s", err, summary(transcript))
 	}
 }

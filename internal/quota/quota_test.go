@@ -401,8 +401,12 @@ func TestCodexReadOnlyStoreModes(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("cli_auth_credentials_store = \"keyring\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if codexStoreReason() == "" {
-		t.Fatal("keyring store must be read-only")
+	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+		if codexStoreReason() != "" {
+			t.Fatal("Platform keychain store must be writable")
+		}
+	} else if codexStoreReason() == "" {
+		t.Fatal("keyring store must be read-only outside Windows and macOS")
 	}
 	if err := os.WriteFile(cfg, []byte("cli_auth_credentials_store = \"file\"\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -413,8 +417,8 @@ func TestCodexReadOnlyStoreModes(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = true\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if codexStoreReason() == "" {
-		t.Fatal("encrypted auth storage must be read-only")
+	if codexStoreReason() != "" {
+		t.Fatal("auto mode must stay writable through secure storage or auth.json fallback")
 	}
 }
 
@@ -470,5 +474,81 @@ func TestAntigravityModelLevelArgonQuota(t *testing.T) {
 	}
 	if ua := antigravityUserAgent(); !strings.Contains(ua, "antigravity/hub/4.5.0") || !strings.Contains(ua, "aidev_client") {
 		t.Fatalf("user agent: %q", ua)
+	}
+}
+
+func TestCodexSecureFileRoundTrip(t *testing.T) {
+	passphrase := base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901"))
+	doc := object{"version": float64(1), "secrets": object{codexAuthSecret: `{"tokens":{"access_token":"a","refresh_token":"r"}}`}}
+	ciphertext, err := encodeCodexSecureFile(doc, passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := decodeCodexSecureFile(ciphertext, passphrase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := str(obj(decoded["secrets"])[codexAuthSecret])
+	var auth object
+	if err := json.Unmarshal([]byte(payload), &auth); err != nil {
+		t.Fatal(err)
+	}
+	if str(at(auth, "tokens", "refresh_token")) != "r" {
+		t.Fatalf("wrong secure auth round trip: %#v", auth)
+	}
+	if _, err := decodeCodexSecureFile(ciphertext, "wrong"); err == nil {
+		t.Fatal("wrong passphrase must not decrypt")
+	}
+}
+
+func TestCodexDirectSecureStoreWriteReadWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows Credential Manager store")
+	}
+	fixtureHome(t)
+	home := filepath.Join(os.Getenv("HOME"), ".codex")
+	t.Setenv("CODEX_HOME", home)
+	if err := os.MkdirAll(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("cli_auth_credentials_store = \"keyring\"\n[features]\nsecret_auth_storage = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	target := codexSecureTarget(home, "Codex Auth", "cli")
+	_ = winCredDelete(target)
+	t.Cleanup(func() { _ = winCredDelete(target) })
+	auth := object{"tokens": object{"access_token": "secure-a", "refresh_token": "secure-r"}}
+	authPath := filepath.Join(home, "auth.json")
+	if err := os.WriteFile(authPath, []byte(`{"tokens":{"access_token":"old","refresh_token":"old"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	account := Account{Key: "codex-local", Provider: "codex", Label: "Codex", source: authPath}
+	strict, err := account.CredentialDoc()
+	if err != nil || len(strict) != 0 {
+		t.Fatalf("keyring mode must not fall back to auth.json: %#v %v", strict, err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "config.toml"), []byte("cli_auth_credentials_store = \"auto\"\n[features]\nsecret_auth_storage = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	fallback, err := account.CredentialDoc()
+	if err != nil || str(at(fallback, "tokens", "access_token")) != "old" {
+		t.Fatalf("auto mode must fall back to auth.json: %#v %v", fallback, err)
+	}
+	if err := account.WriteCredential(auth); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(authPath); !os.IsNotExist(err) {
+		t.Fatal("secure write must remove the auth.json fallback")
+	}
+	got, found, err := readCodexSecureAuth(home)
+	if err != nil || !found {
+		t.Fatalf("secure auth read: found=%v err=%v", found, err)
+	}
+	if str(at(got, "tokens", "refresh_token")) != "secure-r" {
+		t.Fatalf("wrong secure auth: %#v", got)
+	}
+	live, err := account.CredentialDoc()
+	if err != nil || str(at(live, "tokens", "access_token")) != "secure-a" {
+		t.Fatalf("live secure auth: %#v %v", live, err)
 	}
 }

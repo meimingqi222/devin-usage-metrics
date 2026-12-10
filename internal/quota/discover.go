@@ -402,6 +402,14 @@ func Discover(allowKeychain bool) []Account {
 		}
 		label := map[string]string{"claude": "Claude", "codex": "Codex", "grok": "Grok", "antigravity": "Antigravity"}[p]
 		d, _ := readDoc(path)
+		if p == "codex" && codexSecureStoreConfigured() {
+			mode, _ := codexStoreConfig()
+			if secure, found, err := readCodexSecureAuth(codexBaseDir()); err == nil && found {
+				d = secure
+			} else if mode == "keyring" {
+				d = object{}
+			}
+		}
 		service := ""
 		if p == "claude" {
 			service = "Claude Code-credentials"
@@ -606,6 +614,21 @@ func loadAccountSource(a Account) (object, string, error) {
 		d, e := readAntigravityStateToken(a.source)
 		return d, a.source, e
 	}
+	if a.Provider == "codex" && codexSecureStoreConfigured() {
+		mode, _ := codexStoreConfig()
+		secure, found, secureErr := readCodexSecureAuth(codexBaseDir())
+		if found {
+			return secure, a.source, nil
+		}
+		if mode == "keyring" {
+			if secureErr != nil {
+				return nil, a.source, secureErr
+			}
+			return object{}, a.source, nil
+		}
+		// auto falls through to auth.json when the secure entry is absent or
+		// unavailable, matching Codex's own store selection.
+	}
 	d, e := readDoc(a.source)
 	return d, a.source, e
 }
@@ -720,45 +743,24 @@ func codexLoginMode(d object) string {
 	return "none"
 }
 
-// codexStoreReason reads where Codex keeps its sign-in. We only write
-// auth.json; keyring and auto modes may be read from a keychain or Codex's
-// encrypted storage instead.
+// codexStoreReason reads where Codex keeps its sign-in. Windows and macOS
+// keyring mode is writable through Codex's secure-store layout; auto can fall
+// back to auth.json where no platform keyring backend exists.
 func codexStoreReason() string {
-	home := os.Getenv("CODEX_HOME")
-	if home == "" {
-		home = homePath(".codex")
-	}
-	b, err := os.ReadFile(filepath.Join(home, "config.toml"))
-	if err != nil {
-		return ""
-	}
-	mode, secrets := "", false
-	inFeatures := false
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(strings.SplitN(line, "#", 2)[0])
-		if strings.HasPrefix(line, "[") {
-			inFeatures = line == "[features]"
-			continue
-		}
-		key, value, ok := strings.Cut(line, "=")
-		if !ok {
-			continue
-		}
-		key, value = strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"`)
-		switch {
-		case key == "cli_auth_credentials_store":
-			mode = value
-		case inFeatures && key == "secret_auth_storage":
-			secrets = value == "true"
-		}
-	}
+	mode, _ := codexStoreConfig()
 	if mode == "" || mode == "file" {
 		return ""
 	}
 	if mode == "ephemeral" {
 		return "Codex keeps this sign-in only in its own memory"
 	}
-	if mode == "keyring" || mode == "auto" || secrets {
+	if mode == "auto" {
+		return ""
+	}
+	if mode == "keyring" {
+		if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
+			return ""
+		}
 		return "Codex keeps its sign-in in the system keychain or encrypted storage; switching auth.json isn't supported here"
 	}
 	return ""
@@ -776,6 +778,28 @@ func (a Account) WriteCredential(d object) error {
 	case filepath.Ext(a.source) == ".vscdb":
 		return WriteAntigravityStateToken(a.source, d)
 	default:
+		if a.Provider == "codex" && codexSecureStoreConfigured() {
+			base := codexBaseDir()
+			secureErr := writeCodexSecureAuth(base, d)
+			if secureErr == nil {
+				// A readable auth.json fallback wins when the secure entry is absent;
+				// leaving it behind can resurrect the previous login.
+				_ = os.Remove(filepath.Join(base, "auth.json"))
+				return nil
+			}
+			mode, _ := codexStoreConfig()
+			if mode != "auto" {
+				return secureErr
+			}
+			_, found, readErr := readCodexSecureAuth(base)
+			if readErr != nil {
+				return readErr
+			}
+			if found {
+				return secureErr
+			}
+			return atomicWrite(filepath.Join(base, "auth.json"), d)
+		}
 		return atomicWrite(a.source, d)
 	}
 }

@@ -145,7 +145,7 @@ func Run(templateIcon, colorIcon []byte) error {
 			popup.Show()
 			popup.Focus()
 			a.refreshQuota(false)
-			for _, agent := range []model.Agent{model.Claude, model.Codex, model.Devin, model.Antigravity, model.OpenCode} {
+			for _, agent := range []model.Agent{model.Claude, model.Codex, model.Devin, model.Antigravity, model.OpenCode, model.DeepSeek} {
 				a.load(agent, false)
 			}
 		}

@@ -123,6 +123,21 @@ func TestCaptureAndSwitchClaude(t *testing.T) {
 		t.Fatalf("active account wrong: %+v", second)
 	}
 
+	credentialPath := filepath.Join(h, ".claude", ".credentials.json")
+	raw, err := os.ReadFile(credentialPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var liveDoc map[string]any
+	if err := json.Unmarshal(raw, &liveDoc); err != nil {
+		t.Fatal(err)
+	}
+	liveDoc["clientState"] = map[string]any{"seen": true}
+	raw, _ = json.Marshal(liveDoc)
+	if err := os.WriteFile(credentialPath, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := s.Switch("claude", work.ID, live(t, "claude")); err != nil {
 		t.Fatal(err)
 	}
@@ -130,8 +145,20 @@ func TestCaptureAndSwitchClaude(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["organizationUuid"] != "org-1" || got["claudeAiOauth"].(map[string]any)["refreshToken"] != "r1" {
+	if got["organizationUuid"] != "org-1" || got["claudeAiOauth"].(map[string]any)["refreshToken"] != "r1" || got["clientState"] == nil {
 		t.Fatalf("switch wrote the wrong document: %#v", got)
+	}
+	globalRaw, err := os.ReadFile(filepath.Join(h, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var global map[string]any
+	if err := json.Unmarshal(globalRaw, &global); err != nil {
+		t.Fatal(err)
+	}
+	oauthAccount, _ := global["oauthAccount"].(map[string]any)
+	if oauthAccount["emailAddress"] != "work@example.com" || global["hasCompletedOnboarding"] != true {
+		t.Fatalf("switch wrote the wrong Claude global config: %#v", global)
 	}
 	if _, err := os.Stat(filepath.Join(testConfig(t), "devin-usage-metrics", "accounts-switch.json")); !os.IsNotExist(err) {
 		t.Fatal("switch journal was not cleared")
