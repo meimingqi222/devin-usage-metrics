@@ -386,12 +386,29 @@ func antigravityStatePaths() []string {
 	return paths
 }
 
+func claudeCredentialsPath() string {
+	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
+		return filepath.Join(dir, ".credentials.json")
+	}
+	return homePath(".claude/.credentials.json")
+}
+
+func codexAuthPath(base string) string {
+	return filepath.Join(base, "auth.json")
+}
+
 // Discover never performs network requests. Keychain is touched only with explicit consent.
 func Discover(allowKeychain bool) []Account {
 	out := []Account{}
 	for _, p := range []string{"claude", "codex", "grok", "antigravity"} {
 		rel := map[string]string{"claude": ".claude/.credentials.json", "codex": ".codex/auth.json", "grok": ".grok/auth.json", "antigravity": ".gemini/oauth_creds.json"}[p]
 		path := homePath(rel)
+		if p == "claude" {
+			path = claudeCredentialsPath()
+		}
+		if p == "codex" {
+			path = codexAuthPath(codexBaseDir())
+		}
 		if p == "antigravity" && runtime.GOOS == "windows" && os.Getenv("APPDATA") != "" {
 			for _, state := range antigravityStatePaths() {
 				if _, err := readAntigravityStateToken(state); err == nil {
@@ -402,10 +419,12 @@ func Discover(allowKeychain bool) []Account {
 		}
 		label := map[string]string{"claude": "Claude", "codex": "Codex", "grok": "Grok", "antigravity": "Antigravity"}[p]
 		d, _ := readDoc(path)
-		if p == "codex" && codexSecureStoreConfigured() {
+		secureCodex := false
+		if p == "codex" && codexSecureStoreConfigured() && (runtime.GOOS != "darwin" || allowKeychain) {
 			mode, _ := codexStoreConfig()
 			if secure, found, err := readCodexSecureAuth(codexBaseDir()); err == nil && found {
 				d = secure
+				secureCodex = true
 			} else if mode == "keyring" {
 				d = object{}
 			}
@@ -480,7 +499,7 @@ func Discover(allowKeychain bool) []Account {
 		}
 		if keychain {
 			out = append(out, Account{p + "-keychain", p, label, "keychain:" + service})
-		} else if exists(path) {
+		} else if exists(path) || secureCodex {
 			out = append(out, Account{p + "-local", p, label, path})
 		}
 	}
@@ -586,6 +605,18 @@ func loadAccount(a Account) (object, error) {
 	d, _, e := loadAccountSource(a)
 	return d, e
 }
+func sameFilePath(a, b string) bool {
+	a, b = filepath.Clean(a), filepath.Clean(b)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(a, b)
+	}
+	return a == b
+}
+
+func liveCodexAuthSource(a Account) bool {
+	return sameFilePath(a.source, codexAuthPath(codexBaseDir()))
+}
+
 func loadAccountSource(a Account) (object, string, error) {
 	if strings.HasPrefix(a.source, devinCLISourcePrefix) {
 		doc, err := devinCLIDoc()
@@ -604,7 +635,7 @@ func loadAccountSource(a Account) (object, string, error) {
 			}
 		}
 		if a.Provider == "claude" && (e != nil || strings.TrimSpace(str(at(d, "claudeAiOauth", "accessToken"))) == "") {
-			p := homePath(".claude/.credentials.json")
+			p := claudeCredentialsPath()
 			d, e = readDoc(p)
 			return d, p, e
 		}
@@ -614,7 +645,7 @@ func loadAccountSource(a Account) (object, string, error) {
 		d, e := readAntigravityStateToken(a.source)
 		return d, a.source, e
 	}
-	if a.Provider == "codex" && codexSecureStoreConfigured() {
+	if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() && (runtime.GOOS != "darwin" || KeychainAllowed()) {
 		mode, _ := codexStoreConfig()
 		secure, found, secureErr := readCodexSecureAuth(codexBaseDir())
 		if found {
@@ -754,6 +785,9 @@ func codexStoreReason() string {
 	if mode == "ephemeral" {
 		return "Codex keeps this sign-in only in its own memory"
 	}
+	if (mode == "keyring" || mode == "auto") && runtime.GOOS == "darwin" && !KeychainAllowed() {
+		return "Codex uses the macOS keychain; enable keychain access to switch it"
+	}
 	if mode == "auto" {
 		return ""
 	}
@@ -778,13 +812,13 @@ func (a Account) WriteCredential(d object) error {
 	case filepath.Ext(a.source) == ".vscdb":
 		return WriteAntigravityStateToken(a.source, d)
 	default:
-		if a.Provider == "codex" && codexSecureStoreConfigured() {
+		if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() {
 			base := codexBaseDir()
 			secureErr := writeCodexSecureAuth(base, d)
 			if secureErr == nil {
 				// A readable auth.json fallback wins when the secure entry is absent;
 				// leaving it behind can resurrect the previous login.
-				_ = os.Remove(filepath.Join(base, "auth.json"))
+				_ = os.Remove(codexAuthPath(base))
 				return nil
 			}
 			mode, _ := codexStoreConfig()
@@ -798,7 +832,7 @@ func (a Account) WriteCredential(d object) error {
 			if found {
 				return secureErr
 			}
-			return atomicWrite(filepath.Join(base, "auth.json"), d)
+			return atomicWrite(codexAuthPath(base), d)
 		}
 		return atomicWrite(a.source, d)
 	}

@@ -195,6 +195,59 @@ func TestCaptureAndSwitchClaude(t *testing.T) {
 	}
 }
 
+func TestClaudeSwitchUsesCustomConfigHome(t *testing.T) {
+	h := fixture(t)
+	claudeHome := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
+	write(t, claudeHome, ".credentials.json", claudeDoc("work@example.com", "org-1", "a1", "r1"))
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Reconcile(quota.Discover(false)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, claudeHome, ".credentials.json", claudeDoc("home@example.com", "org-2", "a2", "r2"))
+	profiles, err := s.Reconcile(quota.Discover(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var work Profile
+	for _, p := range profiles {
+		if p.Email == "work@example.com" {
+			work = p
+		}
+	}
+	if work.ID == "" {
+		t.Fatalf("work profile missing: %+v", profiles)
+	}
+	if err := s.Switch("claude", work.ID, live(t, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := live(t, "claude").CredentialDoc()
+	if err != nil || got["organizationUuid"] != "org-1" {
+		t.Fatalf("custom-home credential was not switched: %#v %v", got, err)
+	}
+	globalRaw, err := os.ReadFile(filepath.Join(claudeHome, ".claude.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var global map[string]any
+	if err := json.Unmarshal(globalRaw, &global); err != nil {
+		t.Fatal(err)
+	}
+	oauthAccount, _ := global["oauthAccount"].(map[string]any)
+	if oauthAccount["emailAddress"] != "work@example.com" {
+		t.Fatalf("custom-home global config wrong: %#v", global)
+	}
+	if _, err := os.Stat(filepath.Join(h, ".claude.json")); !os.IsNotExist(err) {
+		t.Fatal("switch wrote metadata to the default config home")
+	}
+	if _, err := os.Stat(filepath.Join(h, ".claude", ".credentials.json")); !os.IsNotExist(err) {
+		t.Fatal("switch used the default credential home")
+	}
+}
+
 func TestDisabledNeverCapturesOrSwitches(t *testing.T) {
 	h := fixture(t)
 	write(t, h, ".claude/.credentials.json", claudeDoc("a@example.com", "org", "a", "r"))

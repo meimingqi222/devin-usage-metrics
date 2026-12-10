@@ -401,9 +401,17 @@ func TestCodexReadOnlyStoreModes(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("cli_auth_credentials_store = \"keyring\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
+	if runtime.GOOS == "darwin" {
+		if codexStoreReason() == "" {
+			t.Fatal("macOS keychain store must require keychain access opt-in")
+		}
+		if err := SetKeychainAllowed(true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if runtime.GOOS == "windows" || runtime.GOOS == "darwin" {
 		if codexStoreReason() != "" {
-			t.Fatal("Platform keychain store must be writable")
+			t.Fatal("Platform keychain store must be writable once keychain access is available")
 		}
 	} else if codexStoreReason() == "" {
 		t.Fatal("keyring store must be read-only outside Windows and macOS")
@@ -550,5 +558,59 @@ func TestCodexDirectSecureStoreWriteReadWindows(t *testing.T) {
 	live, err := account.CredentialDoc()
 	if err != nil || str(at(live, "tokens", "access_token")) != "secure-a" {
 		t.Fatalf("live secure auth: %#v %v", live, err)
+	}
+	foundSecureOnly := false
+	for _, discovered := range Discover(false) {
+		if discovered.Provider == "codex" && sameFilePath(discovered.source, authPath) {
+			foundSecureOnly = true
+		}
+	}
+	if !foundSecureOnly {
+		t.Fatal("secure-only Codex sign-in must still be discoverable")
+	}
+	profilePath := filepath.Join(home, "profile-other.json")
+	if err := os.WriteFile(profilePath, []byte(`{"tokens":{"access_token":"saved-a","refresh_token":"saved-r"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	profile := ProfileAccount("profile-other", "codex", "Other", profilePath)
+	saved, err := profile.CredentialDoc()
+	if err != nil || str(at(saved, "tokens", "access_token")) != "saved-a" {
+		t.Fatalf("saved profile must not read live secure auth: %#v %v", saved, err)
+	}
+}
+
+func TestDiscoverUsesCustomClaudeAndCodexHomes(t *testing.T) {
+	fixtureHome(t)
+	root := t.TempDir()
+	codexHome := filepath.Join(root, "codex-custom")
+	claudeHome := filepath.Join(root, "claude-custom")
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeHome)
+	if err := os.MkdirAll(codexHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(claudeHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(codexHome, "auth.json"), []byte(`{"OPENAI_API_KEY":"codex-key"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeHome, ".credentials.json"), []byte(`{"claudeAiOauth":{"accessToken":"claude-token"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var codexSource, claudeSource string
+	for _, account := range Discover(false) {
+		if account.Provider == "codex" {
+			codexSource = account.source
+		}
+		if account.Provider == "claude" {
+			claudeSource = account.source
+		}
+	}
+	if !sameFilePath(codexSource, filepath.Join(codexHome, "auth.json")) {
+		t.Fatalf("custom Codex home not used: %q", codexSource)
+	}
+	if !sameFilePath(claudeSource, filepath.Join(claudeHome, ".credentials.json")) {
+		t.Fatalf("custom Claude config home not used: %q", claudeSource)
 	}
 }
