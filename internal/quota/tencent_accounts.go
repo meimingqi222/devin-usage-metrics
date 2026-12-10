@@ -152,7 +152,7 @@ func canonicalTencentSession(session object) object {
 	if uid == "" {
 		uid = firstString(account, "uid", "id", "uin")
 	}
-	prefixed := firstString(session, "accessToken")
+	prefixed := access
 	if tokenUID := tencentUIDFromToken(prefixed); uid == "" {
 		uid = tokenUID
 	}
