@@ -119,7 +119,7 @@ func pickString(v any, paths ...[]string) string {
 		switch n := value.(type) {
 		case float64:
 			if n != 0 {
-				return strings.TrimRight(strings.TrimRight(jsonNumber(n), "0"), ".")
+				return jsonNumber(n)
 			}
 		}
 	}
@@ -245,6 +245,38 @@ func traeUserTag(root object, userID string, auth, server object) string {
 	return ""
 }
 
+func traeStorageDeviceKeyPair(root, auth, server object) (object, string) {
+	want := pickString(auth,
+		[]string{"deviceInfo", "DeviceID"}, []string{"deviceInfo", "deviceId"}, []string{"DeviceID"}, []string{"deviceId"}, []string{"callbackQuery", "device_id"}, []string{"callbackQuery", "x_device_id"})
+	if want == "" {
+		want = pickString(server,
+			[]string{"deviceInfo", "DeviceID"}, []string{"deviceInfo", "deviceId"}, []string{"DeviceID"}, []string{"deviceId"}, []string{"callbackQuery", "device_id"}, []string{"callbackQuery", "x_device_id"})
+	}
+	keys := make([]string, 0, len(root))
+	for key := range root {
+		if traeIsDeviceAuthKey(key) {
+			keys = append(keys, key)
+		}
+	}
+	sort.Strings(keys)
+	var fallback object
+	var fallbackID string
+	for _, key := range keys {
+		deviceID := strings.TrimPrefix(key, traeDeviceKeyPrefix)
+		pair := traeDecodeStorageObject(root[key])
+		if pair == nil || firstString(pair, "privateKeyPEM", "private_key_pem") == "" || firstString(pair, "publicKeyPEM", "public_key_pem") == "" {
+			continue
+		}
+		if want != "" && deviceID == want {
+			return pair, deviceID
+		}
+		if fallback == nil {
+			fallback, fallbackID = pair, deviceID
+		}
+	}
+	return fallback, fallbackID
+}
+
 func readTraeAccount(provider, path string) (object, error) {
 	root, err := readJSONObjectFile(path)
 	if err != nil {
@@ -307,6 +339,16 @@ func readTraeAccount(provider, path string) (object, error) {
 		[]string{"detail", "subscription_renew_time"}, []string{"detail", "subscriptionRenewTime"}, []string{"data", "detail", "subscription_renew_time"}, []string{"entitlementInfo", "detail", "subscription_renew_time"}, []string{"entitlementInfo", "detail", "subscriptionRenewTime"})
 	if planReset == 0 {
 		planReset = pickTimestamp(server, []string{"entitlementInfo", "detail", "subscription_renew_time"}, []string{"entitlementInfo", "detail", "subscriptionRenewTime"})
+	}
+	if pair, deviceID := traeStorageDeviceKeyPair(root, auth, server); pair != nil {
+		if obj(auth["deviceKeyPair"]) == nil {
+			auth["deviceKeyPair"] = pair
+		}
+		if deviceID != "" && pickString(auth, []string{"deviceInfo", "DeviceID"}, []string{"deviceInfo", "deviceId"}, []string{"DeviceID"}, []string{"deviceId"}) == "" {
+			deviceInfo := cloneObject(obj(auth["deviceInfo"]))
+			deviceInfo["DeviceID"] = deviceID
+			auth["deviceInfo"] = deviceInfo
+		}
 	}
 	usertag := traeUserTag(root, userID, auth, server)
 	return object{

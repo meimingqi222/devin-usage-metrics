@@ -294,7 +294,7 @@ func refreshTraeCredential(ctx context.Context, a Account, doc object) (object, 
 		updated["auth_raw"] = authUpdated
 	}
 	if str(updated["access_token"]) != str(doc["access_token"]) || str(updated["refresh_token"]) != str(doc["refresh_token"]) {
-		if err := writeProviderAccountCredential(a, updated); err != nil {
+		if err := writeProviderAccountCredentialIfUnchanged(a, doc, updated); err != nil {
 			return updated, err
 		}
 	}

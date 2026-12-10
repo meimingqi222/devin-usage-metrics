@@ -488,6 +488,12 @@ func Discover(allowKeychain bool) []Account {
 		{"trae", "Trae", traeStoragePath, readTraeAccount},
 		{"traecn", "Trae CN", traeStoragePath, readTraeAccount},
 	} {
+		if !allowKeychain && runtime.GOOS != "windows" && (spec.provider == "codebuddy" || spec.provider == "codebuddycn") {
+			// Reading these Electron secrets first unlocks the macOS keychain or
+			// Linux Secret Service. Honor the same consent gate as the other
+			// OS credential stores; Windows DPAPI raises no user prompt.
+			continue
+		}
 		path := spec.path(spec.provider)
 		if path == "" || !exists(path) {
 			continue

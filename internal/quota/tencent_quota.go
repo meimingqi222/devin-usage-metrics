@@ -12,24 +12,42 @@ import (
 
 const tencentUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+func tencentDefaultDomain(provider string) string {
+	switch provider {
+	case "codebuddycn":
+		return "www.codebuddy.cn"
+	case "workbuddy":
+		return "copilot.tencent.com"
+	case "workbuddyai":
+		return "www.workbuddy.ai"
+	default:
+		return "www.codebuddy.ai"
+	}
+}
+
+// Tencent bearer and refresh tokens are issuer credentials. Quota traffic may
+// use the domain recorded by the official client, but only an exact official
+// HTTPS host; imported or corrupted state must not redirect them.
+func tencentDomain(provider, raw string) string {
+	raw = strings.ToLower(strings.TrimSpace(raw))
+	raw = strings.TrimPrefix(raw, "https://")
+	if strings.HasPrefix(raw, "http://") || strings.ContainsAny(raw, "/\\?#@") {
+		return tencentDefaultDomain(provider)
+	}
+	official := map[string]bool{
+		"copilot.tencent.com": true,
+		"www.workbuddy.ai":    true,
+		"www.codebuddy.ai":    true,
+		"www.codebuddy.cn":    true,
+	}
+	if official[raw] && (provider == "" || raw == tencentDefaultDomain(provider)) {
+		return raw
+	}
+	return tencentDefaultDomain(provider)
+}
+
 func tencentBaseURL(a Account, doc object) string {
-	domain := strings.TrimSpace(str(doc["domain"]))
-	if domain == "" {
-		switch a.Provider {
-		case "codebuddycn":
-			domain = "www.codebuddy.cn"
-		case "workbuddy":
-			domain = "copilot.tencent.com"
-		case "workbuddyai":
-			domain = "www.workbuddy.ai"
-		default:
-			domain = "www.codebuddy.ai"
-		}
-	}
-	if strings.HasPrefix(domain, "http://") || strings.HasPrefix(domain, "https://") {
-		return strings.TrimRight(domain, "/")
-	}
-	return "https://" + strings.TrimRight(strings.TrimLeft(domain, "/"), "/")
+	return "https://" + tencentDomain(a.Provider, str(doc["domain"]))
 }
 
 func tencentHeaders(doc object, source string) map[string]string {
@@ -44,7 +62,7 @@ func tencentHeaders(doc object, source string) map[string]string {
 		h["X-Tenant-Id"] = enterprise
 	}
 	if domain := str(doc["domain"]); domain != "" {
-		h["X-Domain"] = strings.TrimPrefix(strings.TrimPrefix(domain, "https://"), "http://")
+		h["X-Domain"] = tencentDomain("", domain)
 	}
 	if source != "" {
 		h["X-Auth-Refresh-Source"] = source
@@ -122,24 +140,62 @@ func refreshTencentCredential(ctx context.Context, a Account, doc object) (objec
 		updated["domain"] = domain
 	}
 	if str(updated["access_token"]) != str(doc["access_token"]) || str(updated["refresh_token"]) != str(doc["refresh_token"]) {
-		if err := writeProviderAccountCredential(a, updated); err != nil {
+		if err := writeProviderAccountCredentialIfUnchanged(a, doc, updated); err != nil {
 			return updated, err
 		}
 	}
 	return updated, nil
 }
 
-func writeProviderAccountCredential(a Account, doc object) error {
-	live := ""
-	switch {
-	case isTencentProvider(a.Provider) && (a.Provider == "workbuddy" || a.Provider == "workbuddyai"):
-		live = workBuddyAuthPath(a.Provider)
-	case a.Provider == "codebuddy" || a.Provider == "codebuddycn":
-		live = codeBuddyStatePath(a.Provider)
-	case isTraeProvider(a.Provider):
-		live = traeStoragePath(a.Provider)
+func providerLiveCredentialPath(provider string) string {
+	switch provider {
+	case "workbuddy", "workbuddyai":
+		return workBuddyAuthPath(provider)
+	case "codebuddy", "codebuddycn":
+		return codeBuddyStatePath(provider)
+	case "trae", "traecn":
+		return traeStoragePath(provider)
 	}
-	if live != "" && a.source == live {
+	return ""
+}
+
+func readProviderLiveCredential(a Account) (object, error) {
+	switch a.Provider {
+	case "workbuddy", "workbuddyai":
+		return readWorkBuddyAccount(a.Provider, a.source)
+	case "codebuddy", "codebuddycn":
+		return readCodeBuddyAccount(a.Provider, a.source)
+	case "trae", "traecn":
+		return readTraeAccount(a.Provider, a.source)
+	}
+	return nil, errors.New("unsupported provider credential")
+}
+
+func providerTokens(doc object) (string, string) {
+	return str(doc["access_token"]), str(doc["refresh_token"])
+}
+
+// writeProviderAccountCredentialIfUnchanged keeps a slow renewal from
+// undoing an explicit switch. The official store is re-read after the HTTP
+// exchange; if its token pair no longer is the pair that was renewed, the
+// renewed credential belongs to the outgoing login and must not be written.
+func writeProviderAccountCredentialIfUnchanged(a Account, before, doc object) error {
+	if live := providerLiveCredentialPath(a.Provider); live != "" && a.source == live {
+		current, err := readProviderLiveCredential(a)
+		if err != nil {
+			return err
+		}
+		beforeAccess, beforeRefresh := providerTokens(before)
+		currentAccess, currentRefresh := providerTokens(current)
+		if currentAccess != beforeAccess || currentRefresh != beforeRefresh {
+			return errors.New("the live sign-in changed during token renewal")
+		}
+	}
+	return writeProviderAccountCredential(a, doc)
+}
+
+func writeProviderAccountCredential(a Account, doc object) error {
+	if live := providerLiveCredentialPath(a.Provider); live != "" && a.source == live {
 		return a.WriteCredential(doc)
 	}
 	b, err := json.MarshalIndent(doc, "", "  ")

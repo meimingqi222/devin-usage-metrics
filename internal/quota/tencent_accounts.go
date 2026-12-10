@@ -170,12 +170,6 @@ func canonicalTencentSession(session object) object {
 	if nickname == "" {
 		nickname = firstString(account, "nickname", "name", "label")
 	}
-	if email == "" {
-		email = nickname
-	}
-	if email == "" {
-		email = uid
-	}
 	enterpriseID := firstString(session, "enterpriseId", "enterprise_id")
 	if enterpriseID == "" {
 		enterpriseID = firstString(account, "enterpriseId", "enterprise_id")
@@ -239,26 +233,14 @@ func mergeMissing(dst object, key string, value any) {
 
 func tencentAccountObject(doc, base object) object {
 	current := cloneObject(obj(base["account"]))
+	// Identity and tenant fields belong to the selected account. Never fill
+	// them from the outgoing session: an enterprise sign-out followed by a
+	// personal sign-in would otherwise keep querying the old tenant.
 	uid := str(doc["uid"])
-	if uid == "" {
-		uid = firstString(current, "uid", "id", "uin")
-	}
 	nickname := str(doc["nickname"])
-	if nickname == "" {
-		nickname = firstString(current, "nickname", "label", "name")
-	}
 	email := str(doc["email"])
-	if email == "" {
-		email = firstString(current, "email", "mail")
-	}
 	enterpriseID := str(doc["enterprise_id"])
-	if enterpriseID == "" {
-		enterpriseID = firstString(current, "enterpriseId", "enterprise_id")
-	}
 	enterpriseName := str(doc["enterprise_name"])
-	if enterpriseName == "" {
-		enterpriseName = firstString(current, "enterpriseName", "enterprise_name")
-	}
 	for key, value := range map[string]string{
 		"id": uid, "uid": uid, "label": nickname, "nickname": nickname, "email": email,
 		"enterpriseId": enterpriseID, "enterpriseName": enterpriseName,
@@ -326,6 +308,13 @@ func updateTencentSession(doc, base object, international bool) object {
 		root["accessToken"] = uid + "+" + access
 	} else {
 		root["accessToken"] = access
+	}
+	// The merged official payload can carry top-level identity fields from
+	// the outgoing login even though the minimal session shape does not need
+	// them. Dropping them prevents read-back from preferring a stale uid or
+	// tenant over the account object below.
+	for _, key := range []string{"uid", "email", "nickname", "enterpriseId", "enterprise_id", "enterpriseName", "enterprise_name"} {
+		delete(root, key)
 	}
 	root["converted"] = true
 	root["account"] = account

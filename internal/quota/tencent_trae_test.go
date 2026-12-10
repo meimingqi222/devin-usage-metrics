@@ -75,7 +75,7 @@ func TestCanonicalTencentSessionReadsRootAndNestedFields(t *testing.T) {
 	if doc["access_token"] != "access" || doc["refresh_token"] != "refresh" || doc["uid"] != "u-1" {
 		t.Fatalf("doc = %#v", doc)
 	}
-	if doc["expires_at"] != int64(1800000000000) || doc["enterprise_id"] != "ent-1" || doc["email"] != "User" {
+	if doc["expires_at"] != int64(1800000000000) || doc["enterprise_id"] != "ent-1" || doc["email"] != "" {
 		t.Fatalf("doc = %#v", doc)
 	}
 }
@@ -236,5 +236,76 @@ func TestTraeHostUsesOnlyOfficialOrigins(t *testing.T) {
 	doc["auth_raw"] = object{"userRegion": object{"region": "SG"}}
 	if got := traeHost(a, doc); got != "https://growsg-normal.trae.ai" {
 		t.Fatalf("host = %q", got)
+	}
+}
+
+func TestUpdateTencentSessionDropsOutgoingIdentityAndTenant(t *testing.T) {
+	expires := time.Now().Add(time.Hour).UnixMilli()
+	base := object{
+		"uid": "old-uid", "email": "old@example.com", "enterpriseId": "old-tenant",
+		"account": object{"uid": "old-uid", "email": "old@example.com", "enterpriseId": "old-tenant", "enterpriseName": "Old tenant"},
+	}
+	doc := object{"access_token": "new-access", "refresh_token": "new-refresh", "expires_at": expires, "uid": "new-uid", "email": "new@example.com"}
+	session := updateTencentSession(doc, base, true)
+	if _, exists := session["uid"]; exists {
+		t.Fatalf("stale top-level uid retained: %#v", session["uid"])
+	}
+	account := obj(session["account"])
+	if account["uid"] != "new-uid" || account["email"] != "new@example.com" || account["enterpriseId"] != "" || account["enterpriseName"] != "" {
+		t.Fatalf("account = %#v", account)
+	}
+}
+
+func TestTencentDomainRejectsNonOfficialOrigins(t *testing.T) {
+	if got := tencentDomain("workbuddy", "http://copilot.tencent.com"); got != "copilot.tencent.com" {
+		t.Fatalf("http domain = %q", got)
+	}
+	if got := tencentDomain("workbuddy", "evil.example"); got != "copilot.tencent.com" {
+		t.Fatalf("evil domain = %q", got)
+	}
+	if got := tencentDomain("workbuddyai", "https://www.workbuddy.ai"); got != "www.workbuddy.ai" {
+		t.Fatalf("official domain = %q", got)
+	}
+	if got := tencentBaseURL(Account{Provider: "codebuddycn"}, object{"domain": "https://evil.example/path"}); got != "https://www.codebuddy.cn" {
+		t.Fatalf("base = %q", got)
+	}
+}
+
+func TestTraePickStringKeepsNumericTrailingZeros(t *testing.T) {
+	if got := pickString(object{"userId": float64(1200)}, []string{"userId"}); got != "1200" {
+		t.Fatalf("user id = %q", got)
+	}
+}
+
+func TestReadTraeAccountCapturesSeparateDeviceKey(t *testing.T) {
+	pair := object{"privateKeyPEM": "private", "publicKeyPEM": "public"}
+	encodedPair, err := traeEncryptedJSONString(pair)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := object{"accessToken": "access", "refreshToken": "refresh", "userId": "u", "deviceInfo": object{"DeviceID": "device-1"}}
+	encodedAuth, err := traeEncryptedJSONString(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "storage.json")
+	root := object{
+		traeAuthKeyPrefix + traeDefaultProviderID: encodedAuth,
+		traeDeviceKeyPrefix + "device-1":          encodedPair,
+	}
+	data, err := json.Marshal(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := readTraeAccount("trae", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := obj(obj(doc["auth_raw"])["deviceKeyPair"])
+	if got["privateKeyPEM"] != "private" || got["publicKeyPEM"] != "public" {
+		t.Fatalf("device key = %#v", got)
 	}
 }
