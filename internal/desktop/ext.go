@@ -28,6 +28,8 @@ type extUIState struct {
 	mcpModalAgent                                        model.Agent
 	mcpRows                                              []ext.Row
 	skillRows                                            []ext.SkillRow
+	updateGeneration                                     int
+	updatesPending                                       bool
 	hits                                                 []ext.Hit
 	preview                                              ext.SkillPreview
 	confirm                                              func() error
@@ -81,6 +83,49 @@ func (a *App) refreshExt() {
 func (a *App) storeExtInventory(mcp []ext.Row, skills []ext.SkillRow, kind, summary string, ok bool) {
 	a.extUI.mcpRows, a.extUI.skillRows, a.extUI.loaded = mcp, skills, true
 	a.extUI.undoKind, a.extUI.undoSummary, a.extUI.hasUndo = kind, summary, ok
+	a.extUI.updateGeneration++
+	a.checkExtUpdates()
+}
+
+// checkExtUpdates keeps network checks out of the inventory load. Results are
+// applied only if no newer inventory arrived while they were running.
+func (a *App) checkExtUpdates() {
+	if len(a.extUI.mcpRows) == 0 && len(a.extUI.skillRows) == 0 {
+		return
+	}
+	if a.busy["ext-updates"] {
+		a.extUI.updatesPending = true
+		return
+	}
+	generation := a.extUI.updateGeneration
+	mcpRows := append([]ext.Row(nil), a.extUI.mcpRows...)
+	skillRows := append([]ext.SkillRow(nil), a.extUI.skillRows...)
+	a.extUI.updatesPending = false
+	a.work("ext-updates", func() func() {
+		ctx, cancel := context.WithTimeout(a.ctx, 20*time.Second)
+		defer cancel()
+		mcpUpdates := ext.CheckMCPUpdates(ctx, mcpRows)
+		skillUpdates := ext.CheckSkillUpdates(ctx, skillRows)
+		return func() {
+			if generation != a.extUI.updateGeneration {
+				a.checkExtUpdates()
+				return
+			}
+			for i := range a.extUI.mcpRows {
+				if info, ok := mcpUpdates[a.extUI.mcpRows[i].Name]; ok {
+					a.extUI.mcpRows[i].Update = info
+				}
+			}
+			for i := range a.extUI.skillRows {
+				if info, ok := skillUpdates[a.extUI.skillRows[i].Name]; ok {
+					a.extUI.skillRows[i].Update = info
+				}
+			}
+			if a.extUI.updatesPending {
+				a.checkExtUpdates()
+			}
+		}
+	})
 }
 
 func extInventoryNote(err1, err2 error) string {
@@ -485,6 +530,27 @@ func (a *App) extMCPCard(c *ui.Context, row ext.Row, cols []model.Agent) {
 			if extAllDisabled(row) {
 				extTag(c, a.t("Disabled", "已停用"), controlColor, t.Border, t.TextMuted)
 			}
+			if row.Update.Supported && row.Update.Checked {
+				if row.Update.Available {
+					label := fmt.Sprintf(a.t("Update to %s", "更新到 %s"), row.Update.Latest)
+					update := extTagButton(c, requeryIcon, label, t.Accent.Alpha(.12), t.Accent.Alpha(.35), t.Accent)
+					update.Label(a.t("Update MCP", "更新 MCP") + " " + row.Name)
+					update.Tooltip(fmt.Sprintf(a.t("npm package %s → %s. Click to update the pinned MCP config.", "npm 包 %s → %s。点击更新固定版本的 MCP 配置。"), row.Update.Current, row.Update.Latest))
+					update.Disabled(a.busy["ext"])
+					if update.Clicked() && !a.busy["ext"] {
+						row := row
+						a.runExtNotice(func() (string, error) {
+							if err := ext.UpdateMCP(row); err != nil {
+								return "", err
+							}
+							return fmt.Sprintf(a.t("Updated %s to %s. Restart the agent session to load it.", "已将 %s 更新到 %s，请开启新的 Agent 会话。"), row.Name, row.Update.Latest), nil
+						})
+					}
+				} else {
+					latest := extTag(c, a.t("Latest", "最新"), controlColor, t.Border, t.TextMuted)
+					latest.Tooltip(fmt.Sprintf(a.t("Pinned npm package is up to date (%s).", "固定版本的 npm 包已是最新（%s）。"), row.Update.Current))
+				}
+			}
 			remove := extGhostButton(c, a.t("Remove", "移除"))
 			remove.Label(a.t("Remove everywhere", "全局移除") + " " + row.Name)
 			remove.Disabled(a.busy["ext"])
@@ -869,6 +935,26 @@ func (a *App) extSkillCard(c *ui.Context, row ext.SkillRow, cols []model.Agent) 
 				extTag(c, a.t("shared", "共享"), controlColor, t.Border, t.TextMuted)
 			}
 			extTag(c, fmt.Sprintf(a.t("%d agents on", "已启用 %d 个"), onCount), controlColor, t.Border, t.TextMuted)
+			if row.Update.Supported && row.Update.Checked {
+				if row.Update.Available {
+					update := extTagButton(c, requeryIcon, a.t("Update", "更新"), t.Accent.Alpha(.12), t.Accent.Alpha(.35), t.Accent)
+					update.Label(a.t("Update skill", "更新 Skill") + " " + row.Name)
+					update.Tooltip(fmt.Sprintf(a.t("npx skills content %s → %s. Click to run the skills updater.", "npx skills 内容 %s → %s。点击运行 skills 更新器。"), row.Update.Current, row.Update.Latest))
+					update.Disabled(a.busy["ext"])
+					if update.Clicked() && !a.busy["ext"] {
+						name := row.Name
+						a.runExtNotice(func() (string, error) {
+							if err := ext.UpdateSkill(a.ctx, name); err != nil {
+								return "", err
+							}
+							return fmt.Sprintf(a.t("Updated skill %s. Restart the agent session to load it.", "已更新 Skill %s，请开启新的 Agent 会话。"), name), nil
+						})
+					}
+				} else {
+					latest := extTag(c, a.t("Latest", "最新"), controlColor, t.Border, t.TextMuted)
+					latest.Tooltip(a.t("The npx skills-managed copy is up to date.", "由 npx skills 管理的副本已是最新。"))
+				}
+			}
 			if shared {
 				unshare := extGhostButton(c, a.t("Unshare", "取消共享"))
 				unshare.Label(a.t("Unshare", "取消共享") + " " + row.Name)

@@ -400,6 +400,7 @@ type Row struct {
 	Drift       bool
 	Fingerprint string
 	ByAgent     map[model.Agent]Placement
+	Update      UpdateInfo
 }
 
 // SourcePlacement is the entry Row.Source reports, plus the agent that owns it:
