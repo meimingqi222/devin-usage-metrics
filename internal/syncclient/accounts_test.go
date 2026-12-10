@@ -252,13 +252,6 @@ func TestAccountSyncRequiresConsentScopeAndServerCapability(t *testing.T) {
 	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); err == nil || !strings.Contains(err.Error(), "update the sync server") {
 		t.Fatalf("old server was accepted: %v", err)
 	}
-	cloud.mu.Lock()
-	cloud.capable = true
-	cloud.noV2 = true
-	cloud.mu.Unlock()
-	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); !errors.Is(err, ErrServerTooOld) {
-		t.Fatalf("v1-only account server was accepted: %v", err)
-	}
 	if err := SaveAccountSyncConfig(AccountSyncConfig{}); err != nil {
 		t.Fatal(err)
 	}
@@ -602,5 +595,44 @@ func TestAccountSyncDeviceCapCountsVersionedObjectsTogether(t *testing.T) {
 	cloud.mu.Unlock()
 	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); !errors.Is(err, ErrTooManyDevices) {
 		t.Fatalf("65 dual-version devices: %v", err)
+	}
+}
+
+func TestAccountSyncFallsBackToV1OnOlderServer(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true, noV2: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "v1-fallback-device")
+	addSyncAccount(t, store, "legacy-fallback@example.com", "private-legacy-fallback")
+	if _, err := store.Add("workbuddy", map[string]any{"email": "v2-waiting@example.com", "uid": "v2-waiting-user", "access_token": "private-v2-waiting-access", "refresh_token": "private-v2-waiting-refresh"}, "file"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.V2Unsupported {
+		t.Fatal("v1-only server was not reported")
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if len(cloud.objects) != 1 {
+		t.Fatalf("fallback wrote %d objects", len(cloud.objects))
+	}
+	for name, raw := range cloud.objects {
+		if !strings.HasPrefix(name, accountV1Prefix) {
+			t.Fatalf("fallback wrote unsupported object %q", name)
+		}
+		b, err := accounts.OpenBackup(raw, accountTestPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		providers := map[string]bool{}
+		for _, entry := range b.Entries {
+			providers[entry.Provider] = true
+		}
+		if !providers["claude"] || providers["workbuddy"] {
+			t.Fatalf("fallback v1 providers: %+v", providers)
+		}
 	}
 }

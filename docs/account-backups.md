@@ -45,6 +45,6 @@ Devin 账号可在「实时配额 → 账号 → 添加 Devin 账号」中通过
 
 ## 服务端与诊断
 
-客户端使用现有经过 GitHub 认证的账号对象存储，服务端只持有加密内容，继续按既有租户和存储配额隔离。双版本同步要求服务端在 `/v1/capabilities` 同时返回 `account_backups: 1` 与 `account_backups_v2: 1`，确保两类快照都不会被用量 GC 清理且可以删除；旧服务端会提示先升级。不会把账号凭证写入用量数据。账号同步仍保持端到端密码加密，不依赖服务器持有密钥。关闭账号同步会删除本设备在服务器上的 `accounts-v1-*` 与 `accounts-v2-*` 快照；无法解开的快照和其他设备的快照也可由同一 GitHub 租户主动删除。用量对象仍不可 DELETE，以免打穿 CAS 清单。
+客户端使用现有经过 GitHub 认证的账号对象存储，服务端只持有加密内容，继续按既有租户和存储配额隔离。服务端在 `/v1/capabilities` 返回 `account_backups_v2: 1` 时，确保两类快照都不会被用量 GC 清理且可以删除。只支持 `account_backups: 1` 的旧服务端仍可按原协议同步 v1 里的五个旧 Provider；WorkBuddy、CodeBuddy 和 Trae 会在服务端升级后加入同步，界面会提示该状态。不会把账号凭证写入用量数据。账号同步仍保持端到端密码加密，不依赖服务器持有密钥。关闭账号同步会删除本设备在服务器上的 `accounts-v1-*` 与 `accounts-v2-*` 快照；无法解开的快照和其他设备的快照也可由同一 GitHub 租户主动删除。用量对象仍不可 DELETE，以免打穿 CAS 清单。
 
 诊断日志只记录阶段、错误分类和数量。Windows 路径为 `%LOCALAPPDATA%\devin-usage-metrics\sync.log`。不会记录密码、授权 URL、授权码、邮箱、Token 或凭证正文。

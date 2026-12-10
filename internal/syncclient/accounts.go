@@ -112,6 +112,9 @@ type AccountSyncResult struct {
 	// open: devices still sealed with a retired password (mid-rotation) or
 	// offline and out of date. They are skipped, never merged.
 	Unreadable int
+	// V2Unsupported means the server only protects v1 snapshots. Legacy-provider
+	// sync continues there, while the newer providers wait for a server update.
+	V2Unsupported bool
 }
 
 // SyncAccounts reconciles encrypted saved accounts across devices. Each device
@@ -143,8 +146,9 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 		return result, err
 	}
 	// Old servers would garbage-collect independent account snapshots. Require
-	// explicit retention capabilities before sending a single credential byte;
-	// account_backups_v2 means accounts-v2 objects are protected and deletable.
+	// explicit retention before sending a single credential byte. A server
+	// without account_backups_v2 still serves the original v1 protocol, but the
+	// newer providers stay local until it is upgraded.
 	raw, _, status, err := t.request(ctx, "GET", "/v1/capabilities", nil, nil)
 	if err != nil {
 		return result, err
@@ -153,10 +157,16 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 		AccountBackups   int `json:"account_backups"`
 		AccountBackupsV2 int `json:"account_backups_v2"`
 	}
-	if status != 200 || json.Unmarshal(raw, &capabilities) != nil || capabilities.AccountBackups != 1 || capabilities.AccountBackupsV2 != 1 {
+	if status != 200 || json.Unmarshal(raw, &capabilities) != nil || capabilities.AccountBackups != 1 {
 		return result, ErrServerTooOld
 	}
-	files, err := t.list(ctx, accountPrefixes...)
+	v2Supported := capabilities.AccountBackupsV2 == 1
+	result.V2Unsupported = !v2Supported
+	readPrefixes := accountPrefixes
+	if !v2Supported {
+		readPrefixes = []string{accountV1Prefix}
+	}
+	files, err := t.list(ctx, readPrefixes...)
 	if err != nil {
 		return result, err
 	}
@@ -247,10 +257,17 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 		return result, accounts.ErrDisabled
 	}
 	digest := hash([]byte(id))
-	for _, upload := range []struct {
+	uploads := []struct {
 		prefix string
 		raw    []byte
-	}{{accountV1Prefix, rawV1}, {accountV2Prefix, rawV2}} {
+	}{{accountV1Prefix, rawV1}}
+	if v2Supported {
+		uploads = append(uploads, struct {
+			prefix string
+			raw    []byte
+		}{accountV2Prefix, rawV2})
+	}
+	for _, upload := range uploads {
 		// v1 first: if the process dies between writes, legacy clients still carry
 		// the update and v2 clients merge the newer v1 object on the next read.
 		if err = t.put(ctx, upload.prefix+digest+".json", upload.raw, nil); err != nil {
@@ -268,7 +285,7 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 	}
 	result.SyncResult, err = store.ApplySync(merged)
 	result.Devices = len(devices)
-	syncdiag.Log(ctx, "account_sync_result", "added", result.Added, "updated", result.Updated, "removed", result.Removed, "protected", result.Protected, "devices", result.Devices, "unreadable", result.Unreadable, "error", syncdiag.ErrorCode(err))
+	syncdiag.Log(ctx, "account_sync_result", "added", result.Added, "updated", result.Updated, "removed", result.Removed, "protected", result.Protected, "devices", result.Devices, "unreadable", result.Unreadable, "v2_unsupported", result.V2Unsupported, "error", syncdiag.ErrorCode(err))
 	return
 }
 
