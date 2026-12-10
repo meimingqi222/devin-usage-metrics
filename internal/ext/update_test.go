@@ -283,3 +283,38 @@ func TestCheckSkillUpdatesFallsBackToDefaultBranches(t *testing.T) {
 		t.Fatalf("branch fallback did not check update: %+v", info)
 	}
 }
+
+func TestConsistentRowNPXSpecChecksEveryWorkBuddyCopy(t *testing.T) {
+	home := p0Home(t)
+	root1 := filepath.Join(home, "wb-one")
+	root2 := filepath.Join(home, "wb-two")
+	t.Setenv("WORKBUDDY_CONFIG_DIR", root1)
+	t.Setenv("CODEBUDDY_CONFIG_DIR", root2)
+	t.Setenv("WORKBUDDY_DIR", "")
+	write := func(root, version string) {
+		t.Helper()
+		if err := os.MkdirAll(root, 0700); err != nil {
+			t.Fatal(err)
+		}
+		text := `{"mcpServers":{"demo":{"command":"npx","args":["-y","pkg@` + version + `"]}}}`
+		if err := os.WriteFile(filepath.Join(root, "mcp.json"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(root1, "1.2.3")
+	write(root2, "1.0.0")
+	rows, err := InventoryMCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("rows=%d", len(rows))
+	}
+	if _, ok := consistentRowNPXSpec(rows[0]); ok {
+		t.Fatal("hidden WorkBuddy copy with a different pin must make the row unsupported")
+	}
+	write(root2, "1.2.3")
+	if spec, ok := consistentRowNPXSpec(rows[0]); !ok || spec.Version != "1.2.3" {
+		t.Fatalf("consistent WorkBuddy copies rejected: %+v %v", spec, ok)
+	}
+}

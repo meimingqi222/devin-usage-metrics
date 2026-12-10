@@ -462,17 +462,31 @@ func consistentRowNPXSpec(row Row) (npmSpec, bool) {
 		return npmSpec{}, false
 	}
 	var first npmSpec
-	for _, place := range row.ByAgent {
-		spec, ok := pinnedNPXSpec(place.MCP)
-		if !ok {
-			return npmSpec{}, false
+	for agent, visible := range row.ByAgent {
+		places := []Placement{visible}
+		if agent == model.WorkBuddy {
+			target, ok := targetFor(agent)
+			if !ok {
+				return npmSpec{}, false
+			}
+			live, err := agentMCPPlacements(target, row.Name)
+			if err != nil || len(live) == 0 {
+				return npmSpec{}, false
+			}
+			places = live
 		}
-		if first.Package == "" {
-			first = spec
-			continue
-		}
-		if spec.Package != first.Package || spec.Version != first.Version {
-			return npmSpec{}, false
+		for _, place := range places {
+			spec, ok := pinnedNPXSpec(place.MCP)
+			if !ok {
+				return npmSpec{}, false
+			}
+			if first.Package == "" {
+				first = spec
+				continue
+			}
+			if spec.Package != first.Package || spec.Version != first.Version {
+				return npmSpec{}, false
+			}
 		}
 	}
 	return first, first.Package != ""
