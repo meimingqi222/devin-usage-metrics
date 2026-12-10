@@ -205,16 +205,27 @@ func writeProviderAccountCredential(a Account, doc object) error {
 	return atomicWriteBytes(a.source, b, ".credential-*")
 }
 
-func tencentPostUsage(ctx context.Context, base, route string, headers map[string]string, body object, refresh bool) (object, error) {
+func tencentPostUsagePath(ctx context.Context, base, prefix, route string, headers map[string]string, body object, refresh bool) (object, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
-	root, err := jsonRequest(ctx, "POST", strings.TrimRight(base, "/")+"/v2/billing/meter/"+route, string(payload), headers, refresh)
+	root, err := jsonRequest(ctx, "POST", strings.TrimRight(base, "/")+prefix+route, string(payload), headers, refresh)
 	if err != nil {
 		return nil, err
 	}
 	return tencentAPIData(root, route)
+}
+
+// CodeBuddy's IDE endpoint is under /v2. WorkBuddy's package endpoints are
+// verified by cockpit-tools at the unversioned /billing/meter path, while its
+// enterprise endpoint is versioned.
+func tencentPostUsage(ctx context.Context, base, route string, headers map[string]string, body object, refresh bool) (object, error) {
+	return tencentPostUsagePath(ctx, base, "/v2/billing/meter/", route, headers, body, refresh)
+}
+
+func tencentPostWorkBuddyUsage(ctx context.Context, base, route string, headers map[string]string, body object, refresh bool) (object, error) {
+	return tencentPostUsagePath(ctx, base, "/billing/meter/", route, headers, body, refresh)
 }
 
 var tencentPaidPackageCodes = []string{
@@ -249,7 +260,7 @@ func tencentResourceGroup(ctx context.Context, base string, headers map[string]s
 			body["SlicePeriodStartTime"] = date + " 00:00:00"
 			body["SlicePeriodEndTime"] = date + " 23:59:59"
 		}
-		data, err := tencentPostUsage(ctx, base, route, headers, body, refresh)
+		data, err := tencentPostWorkBuddyUsage(ctx, base, route, headers, body, refresh)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +319,7 @@ func fetchTencentResourceUsage(ctx context.Context, a Account, doc object, base 
 		return object{"resources": arr(data["resources"]), "resourceSummary": data["resourceSummary"]}, nil
 	}
 
-	summary, err := tencentPostUsage(ctx, base, "get-user-resource-summary", headers, object{}, refresh)
+	summary, err := tencentPostWorkBuddyUsage(ctx, base, "get-user-resource-summary", headers, object{}, refresh)
 	if err != nil {
 		return nil, err
 	}

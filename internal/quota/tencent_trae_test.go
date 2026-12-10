@@ -31,6 +31,23 @@ func TestTencentPostUsageUsesV2BillingRoute(t *testing.T) {
 	}
 }
 
+func TestWorkBuddyPackageUsageUsesUnversionedBillingRoute(t *testing.T) {
+	var gotPath string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"Accounts":[],"TotalCount":0}}`))
+	}))
+	defer server.Close()
+	_, err := tencentPostWorkBuddyUsage(t.Context(), server.URL, "get-user-resource-summary", map[string]string{}, object{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/billing/meter/get-user-resource-summary" {
+		t.Fatalf("path = %q", gotPath)
+	}
+}
+
 func TestParseTencentQuotaOfficialResourceShape(t *testing.T) {
 	usage := object{"data": object{"Response": object{"Data": object{"Accounts": []any{
 		object{"Status": 0, "PackageCode": "TCACA_code_002_AkiJS3ZHF5", "PackageName": "Pro", "CycleCapacitySizePrecise": "100", "CycleCapacityRemainPrecise": "25", "DeductionEndTime": time.Now().Add(48 * time.Hour).Unix()},
@@ -208,6 +225,23 @@ func TestParseTraeQuotaNestedQuotaAndCNExpressSelection(t *testing.T) {
 	}}}
 	result := parseTraeQuota(usage, object{}, object{}, true)
 	if result.Plan != "cnexpress" || result.Windows[0].UsedPercent != 50 || result.Extra != "100 / 200 fast requests" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestParseTraeQuotaUsesCNCreditsModel(t *testing.T) {
+	usage := object{"user_entitlement_pack_list": []any{
+		object{"product_type": float64(100), "display_desc": "CNExpress", "usage": object{"credits_amount": float64(250)}, "entitlement_base_info": object{"product_type": float64(100), "quota": object{"credits_limit": float64(1000)}, "end_time": float64(1800000000)}},
+		object{"product_type": float64(2), "usage": object{"credits_amount": float64(50)}, "entitlement_base_info": object{"product_type": float64(2), "quota": object{"credits_limit": float64(200)}}},
+	}}
+	result := parseTraeQuota(usage, object{}, object{}, true)
+	if len(result.Windows) != 2 {
+		t.Fatalf("windows = %#v", result.Windows)
+	}
+	if result.Windows[0].Label != "Member credits" || result.Windows[0].UsedPercent != 25 || result.Windows[1].Label != "Bonus credits" || result.Windows[1].UsedPercent != 25 {
+		t.Fatalf("windows = %#v", result.Windows)
+	}
+	if result.Extra != "900 / 1200 credits" || result.ExtraKind != ExtraBalance {
 		t.Fatalf("result = %#v", result)
 	}
 }
