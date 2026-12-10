@@ -2,6 +2,7 @@ package quota
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -15,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"filippo.io/age"
@@ -104,9 +106,48 @@ func codexMacSecret(account string) (string, bool, error) {
 	return text, text != "", nil
 }
 
+// macKeychainWriteScript updates or creates a generic-password item through
+// the Security framework. security(1) can only receive a long secret as an
+// argument (visible in the process table): its password prompt is limited to
+// 128 bytes. The stock osascript host reads the credential from stdin instead.
+const macKeychainWriteScript = `ObjC.import("Foundation");
+ObjC.import("Security");
+function run(argv) {
+	const account = argv[0];
+	const service = argv[1];
+	const secret = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+	if (secret.length === 0) throw new Error("empty keychain secret");
+	const query = $.NSMutableDictionary.alloc.init;
+	query.setObjectForKey($("genp"), $("class"));
+	query.setObjectForKey($(account), $("acct"));
+	query.setObjectForKey($(service), $("svce"));
+	const update = $.NSMutableDictionary.alloc.init;
+	update.setObjectForKey(secret, $("v_Data"));
+	const updateStatus = $.SecItemUpdate(query, update);
+	if (updateStatus === 0) return;
+	if (updateStatus !== -25300) throw new Error("keychain status=" + updateStatus);
+	query.setObjectForKey(secret, $("v_Data"));
+	const addStatus = $.SecItemAdd(query, null);
+	if (addStatus !== 0) throw new Error("keychain status=" + addStatus);
+}`
+
+func macKeychainWriteCommand(ctx context.Context, service, account, text string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", macKeychainWriteScript, account, service)
+	cmd.Stdin = strings.NewReader(text)
+	return cmd
+}
+
+func writeMacKeychainSecret(service, account, text string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := macKeychainWriteCommand(ctx, service, account, text).CombinedOutput(); err != nil {
+		return errors.New("keychain update failed")
+	}
+	return nil
+}
+
 func writeCodexMacSecret(account, text string) error {
-	cmd := exec.Command("security", "add-generic-password", "-U", "-s", "Codex Auth", "-a", account, "-w", text)
-	if _, err := cmd.CombinedOutput(); err != nil {
+	if err := writeMacKeychainSecret("Codex Auth", account, text); err != nil {
 		return errors.New("Codex keychain update failed")
 	}
 	return nil

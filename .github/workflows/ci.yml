@@ -72,7 +72,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - run: go vet ./...
-      - run: go test -race ./...
+      - env:
+          AUM_MACOS_KEYCHAIN_TEST: '1'
+        run: go test -race ./...
       - name: Verify no cgo is needed
         env:
           CGO_ENABLED: '0'
