@@ -283,8 +283,10 @@ func mergeMissing(dst object, key string, value any) {
 	if value == nil {
 		return
 	}
-	if existing, ok := dst[key]; ok && existing != nil && str(existing) != "" {
-		return
+	if existing, ok := dst[key]; ok && existing != nil {
+		if text, isString := existing.(string); !isString || strings.TrimSpace(text) != "" {
+			return
+		}
 	}
 	dst[key] = value
 }

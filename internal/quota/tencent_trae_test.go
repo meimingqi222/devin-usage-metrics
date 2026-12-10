@@ -323,6 +323,17 @@ func TestUpdateWorkBuddySessionPreservesLiveAccountListAndTokenLayout(t *testing
 	}
 }
 
+func TestTencentCapturedAuthKeepsNestedNumericRefreshExpiry(t *testing.T) {
+	doc := object{"session": object{
+		"refreshExpiresAt": float64(1000),
+		"auth":             object{"accessToken": "target-access", "refreshExpiresAt": float64(2000)},
+	}}
+	auth := tencentCapturedAuth(doc)
+	if int64(numberValue(auth["refreshExpiresAt"])) != 2000 {
+		t.Fatalf("refreshExpiresAt = %#v", auth["refreshExpiresAt"])
+	}
+}
+
 func TestUpdateWorkBuddySessionUsesTargetRootLoginState(t *testing.T) {
 	doc := object{
 		"access_token": "target-access",
