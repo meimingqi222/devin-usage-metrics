@@ -529,6 +529,9 @@ func TestMacKeychainWriteKeepsSecretOutOfArgs(t *testing.T) {
 	if string(stdin) != secret {
 		t.Fatal("keychain secret must be passed unchanged on stdin")
 	}
+	if strings.Contains(macKeychainWriteScript, "SecItemAdd") {
+		t.Fatal("macOS keychain writes must not create items owned by osascript")
+	}
 }
 
 func TestMacKeychainWriteUpdatesExistingItem(t *testing.T) {

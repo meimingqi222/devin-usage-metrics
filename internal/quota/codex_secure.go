@@ -106,10 +106,13 @@ func codexMacSecret(account string) (string, bool, error) {
 	return text, text != "", nil
 }
 
-// macKeychainWriteScript updates or creates a generic-password item through
-// the Security framework. security(1) can only receive a long secret as an
-// argument (visible in the process table): its password prompt is limited to
-// 128 bytes. The stock osascript host reads the credential from stdin instead.
+// macKeychainWriteScript updates a generic-password item through the Security
+// framework. security(1) can only receive a long secret as an argument
+// (visible in the process table): its password prompt is limited to 128 bytes.
+// The stock osascript host reads the credential from stdin instead. It does
+// not create items: a new item would trust osascript rather than Codex or
+// security(1), so auto mode falls back to auth.json instead of migrating a
+// file login into a Keychain item its readers cannot use.
 const macKeychainWriteScript = `ObjC.import("Foundation");
 ObjC.import("Security");
 function run(argv) {
@@ -124,11 +127,7 @@ function run(argv) {
 	const update = $.NSMutableDictionary.alloc.init;
 	update.setObjectForKey(secret, $("v_Data"));
 	const updateStatus = $.SecItemUpdate(query, update);
-	if (updateStatus === 0) return;
-	if (updateStatus !== -25300) throw new Error("keychain status=" + updateStatus);
-	query.setObjectForKey(secret, $("v_Data"));
-	const addStatus = $.SecItemAdd(query, null);
-	if (addStatus !== 0) throw new Error("keychain status=" + addStatus);
+	if (updateStatus !== 0) throw new Error("keychain status=" + updateStatus);
 }`
 
 func macKeychainWriteCommand(ctx context.Context, service, account, text string) *exec.Cmd {
