@@ -291,8 +291,9 @@ func TestUpdateWorkBuddySessionPreservesLiveAccountListAndTokenLayout(t *testing
 		},
 	}
 	base := object{
-		"auth":     object{"accessToken": "outgoing-access", "sessionState": "outgoing-session"},
-		"accounts": []any{object{"uid": "new-live-account"}},
+		"auth":         object{"accessToken": "outgoing-access", "sessionState": "outgoing-session"},
+		"accounts":     []any{object{"uid": "new-live-account"}},
+		"sessionState": "outgoing-session",
 	}
 	updated := updateWorkBuddySession(doc, base, false)
 	if updated["accessToken"] != nil {
@@ -302,8 +303,8 @@ func TestUpdateWorkBuddySessionPreservesLiveAccountListAndTokenLayout(t *testing
 	if len(accounts) != 2 || str(obj(accounts[0])["uid"]) != "new-live-account" {
 		t.Fatalf("accounts = %#v", accounts)
 	}
-	if obj(updated["auth"])["sessionState"] != nil {
-		t.Fatalf("auth inherited outgoing session state: %#v", obj(updated["auth"]))
+	if obj(updated["auth"])["sessionState"] != nil || updated["sessionState"] != nil {
+		t.Fatalf("session inherited outgoing state: %#v", updated)
 	}
 }
 

@@ -185,9 +185,9 @@ func updateWorkBuddySession(doc, base object, international bool) object {
 	for key, authKey := range map[string]string{
 		"accessToken": "accessToken", "access_token": "accessToken", "token": "accessToken",
 		"refreshToken": "refreshToken", "refresh_token": "refreshToken", "tokenType": "tokenType",
-		"token_type": "tokenType", "domain": "domain", "expiresAt": "expiresAt", "expires_at": "expiresAt",
-		"refreshExpiresAt": "refreshExpiresAt", "expiresIn": "expiresIn", "refreshExpiresIn": "refreshExpiresIn",
-		"lastRefreshTime": "lastRefreshTime",
+		"token_type": "tokenType", "domain": "domain", "sessionState": "sessionState", "scope": "scope",
+		"expiresAt": "expiresAt", "expires_at": "expiresAt", "refreshExpiresAt": "refreshExpiresAt",
+		"expiresIn": "expiresIn", "refreshExpiresIn": "refreshExpiresIn", "lastRefreshTime": "lastRefreshTime",
 	} {
 		previousValue, exists := root[key]
 		if !exists {
@@ -198,6 +198,10 @@ func updateWorkBuddySession(doc, base object, international bool) object {
 			continue
 		}
 		value := auth[authKey]
+		if value == nil {
+			delete(root, key)
+			continue
+		}
 		if authKey == "accessToken" {
 			uid := str(account["uid"])
 			if previous := str(previousValue); strings.Contains(previous, "+") && uid != "" {
