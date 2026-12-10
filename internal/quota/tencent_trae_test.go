@@ -308,6 +308,19 @@ func TestUpdateWorkBuddySessionPreservesLiveAccountListAndTokenLayout(t *testing
 	}
 }
 
+func TestUpdateTencentSessionDropsOutgoingTokenAliases(t *testing.T) {
+	base := object{
+		"access_token": "outgoing-access", "refresh_token": "outgoing-refresh",
+		"auth": object{"accessToken": "outgoing-access", "refreshToken": "outgoing-refresh"},
+	}
+	doc := object{"access_token": "target-access", "uid": "target-uid"}
+	session := updateTencentSession(doc, base, true)
+	canonical := canonicalTencentSession(session)
+	if canonical["access_token"] != "target-access" || canonical["refresh_token"] != "" {
+		t.Fatalf("canonical = %#v session=%#v", canonical, session)
+	}
+}
+
 func TestTencentSessionSwitchDoesNotRetainOutgoingPrivateAuthState(t *testing.T) {
 	doc := object{
 		"access_token": "target-access",

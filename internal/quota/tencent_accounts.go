@@ -184,6 +184,10 @@ func canonicalTencentSession(session object) object {
 	if domain == "" {
 		domain = firstString(auth, "domain")
 	}
+	tokenType := firstString(session, "tokenType", "token_type")
+	if tokenType == "" {
+		tokenType = firstString(auth, "tokenType", "token_type")
+	}
 	email := firstString(session, "email")
 	if email == "" {
 		email = firstString(account, "email", "mail")
@@ -208,6 +212,7 @@ func canonicalTencentSession(session object) object {
 		"refresh_token":   refresh,
 		"expires_at":      expires,
 		"domain":          domain,
+		"token_type":      tokenType,
 		"uid":             uid,
 		"email":           email,
 		"nickname":        nickname,
@@ -304,14 +309,12 @@ func clearTencentAuthIdentity(auth object) {
 	}
 }
 
-func updateTencentSession(doc, base object, international bool) object {
-	// Keep the live root layout, but derive auth/profile data from the target
-	// capture. This hybrid avoids leaking outgoing per-login state while also
-	// avoiding the introduction of token copies the live store never had.
-	root := cloneObject(base)
-	if len(root) == 0 {
-		root = cloneObject(obj(doc["session"]))
-	}
+func updateTencentSession(doc, _ object, international bool) object {
+	// CodeBuddy's desktop session is a small converted credential document.
+	// Build it fresh rather than merging the outgoing live object: any root
+	// alias or auth field left behind would be read back as part of the new
+	// account.
+	root := object{}
 	access := str(doc["access_token"])
 	refresh := str(doc["refresh_token"])
 	expires := doc["expires_at"]
@@ -331,9 +334,8 @@ func updateTencentSession(doc, base object, international bool) object {
 	if uid == "" {
 		uid = firstString(account, "uid", "id")
 	}
-	auth := tencentCapturedAuth(doc)
-	clearTencentAuthIdentity(auth)
-	tokenType := firstString(auth, "tokenType", "token_type")
+	auth := object{}
+	tokenType := str(doc["token_type"])
 	if tokenType == "" {
 		tokenType = "Bearer"
 	}
@@ -375,10 +377,6 @@ func updateTencentSession(doc, base object, international bool) object {
 	root["converted"] = true
 	root["account"] = account
 	root["auth"] = auth
-	root["accounts"] = []any{cloneObject(account)}
-	if _, ok := root["allAccounts"]; ok {
-		root["allAccounts"] = []any{cloneObject(account)}
-	}
 	return root
 }
 
