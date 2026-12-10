@@ -76,7 +76,7 @@ func TestMacKeychainWriteRoundTrip(t *testing.T) {
 		t.Fatalf("add fixture: status %d", status)
 	}
 	updated := strings.Repeat(`{"tokens":{"access_token":"fixture","refresh_token":"fixture"}}`, 100)
-	if err := updateMacKeychainSecret(service, account, updated); err != nil {
+	if err := writeMacKeychainSecret(service, account, updated); err != nil {
 		t.Fatal(err)
 	}
 	got, status := macTestRead(service, account)
@@ -86,15 +86,7 @@ func TestMacKeychainWriteRoundTrip(t *testing.T) {
 	if !bytes.Equal(got, []byte(updated)) {
 		t.Fatal("native keychain write did not round-trip")
 	}
-	helperUpdate := updated + "-helper"
-	if err := RunMacKeychainWriteHelper([]string{service, account}, strings.NewReader(helperUpdate)); err != nil {
-		t.Fatal(err)
-	}
-	got, status = macTestRead(service, account)
-	if status != 0 || string(got) != helperUpdate {
-		t.Fatalf("helper write did not round-trip: status %d", status)
-	}
-	if err := updateMacKeychainSecret(service, account+"-absent", updated); err == nil {
+	if err := writeMacKeychainSecret(service, account+"-absent", updated); err == nil {
 		t.Fatal("missing keychain items must not be created")
 	}
 }
