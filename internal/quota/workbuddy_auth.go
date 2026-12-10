@@ -196,7 +196,8 @@ func wbContainsEncrypted(v any) bool {
 var wbKeyCaches = struct {
 	sync.Mutex
 	keys map[bool]wbOfficialKey
-}{keys: map[bool]wbOfficialKey{}}
+	at   map[bool]time.Time
+}{keys: map[bool]wbOfficialKey{}, at: map[bool]time.Time{}}
 
 func wbExecutable(international bool) (string, error) {
 	if runtime.GOOS == "windows" {
@@ -300,7 +301,7 @@ func workBuddyNodeExecutable(launcher string) string {
 
 func wbLoadOfficialKey(international bool) (wbOfficialKey, error) {
 	wbKeyCaches.Lock()
-	if key, ok := wbKeyCaches.keys[international]; ok {
+	if key, ok := wbKeyCaches.keys[international]; ok && time.Since(wbKeyCaches.at[international]) < time.Minute {
 		wbKeyCaches.Unlock()
 		return key, nil
 	}
@@ -325,6 +326,7 @@ func wbLoadOfficialKey(international bool) (wbOfficialKey, error) {
 	if err == nil {
 		wbKeyCaches.Lock()
 		wbKeyCaches.keys[international] = key
+		wbKeyCaches.at[international] = time.Now()
 		wbKeyCaches.Unlock()
 	}
 	return key, err
