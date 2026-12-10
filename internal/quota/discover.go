@@ -428,7 +428,10 @@ func Discover(allowKeychain bool) []Account {
 					secureCodex = true
 				}
 			}
-			if !secureCodex && mode == "keyring" {
+			keychainBlocked := runtime.GOOS == "darwin" && !allowKeychain
+			if !secureCodex && (mode == "keyring" || keychainBlocked) {
+				// Without consent the secure entry's existence is unknown; using a
+				// leftover file login can rotate tokens out from under it.
 				d = object{}
 			}
 		}
@@ -659,14 +662,15 @@ func loadAccountSource(a Account) (object, string, error) {
 				return secure, a.source, nil
 			}
 		}
-		if mode == "keyring" {
+		keychainBlocked := runtime.GOOS == "darwin" && !KeychainAllowed()
+		if mode == "keyring" || keychainBlocked {
 			if secureErr != nil {
 				return nil, a.source, secureErr
 			}
 			return object{}, a.source, nil
 		}
-		// auto falls through to auth.json when the secure entry is absent or
-		// unavailable, matching Codex's own store selection.
+		// auto falls through to auth.json when the secure entry is known to be
+		// absent or unavailable, matching Codex's own store selection.
 	}
 	d, e := readDoc(a.source)
 	return d, a.source, e
@@ -824,10 +828,7 @@ func (a Account) WriteCredential(d object) error {
 			base := codexBaseDir()
 			mode, _ := codexStoreConfig()
 			if runtime.GOOS == "darwin" && !KeychainAllowed() {
-				if mode == "keyring" {
-					return errors.New("Codex keychain access is not enabled")
-				}
-				return atomicWrite(a.source, d)
+				return errors.New("Codex keychain access is not enabled")
 			}
 			secureErr := writeCodexSecureAuth(base, d)
 			if secureErr == nil {
