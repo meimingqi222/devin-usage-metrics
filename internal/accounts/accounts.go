@@ -604,7 +604,7 @@ func (s *Store) ReconcileContext(ctx context.Context, live []quota.Account) ([]P
 			"tombstoned", tombstoned, "bound_record", bound != "",
 			"previous_profile", diagnosticRef(previous), "profile", diagnosticRef(id), "active_changed", previous != s.active[a.Provider])
 	}
-	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok"} {
+	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok", "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn"} {
 		if s.hideLegacyDuplicatesLocked(provider) {
 			changed = true
 		}
@@ -1115,6 +1115,8 @@ func tokenPair(provider string, doc map[string]any) (access, refresh string) {
 		if _, entry := credentialid.GrokEntry(doc); entry != nil {
 			return str(entry["key"]), str(entry["refresh_token"])
 		}
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
+		return str(doc["access_token"]), str(doc["refresh_token"])
 	}
 	return "", ""
 }
@@ -1165,7 +1167,7 @@ func (s *Store) repairLocked() bool {
 			}
 		}
 	}
-	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok"} {
+	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok", "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn"} {
 		if s.hideLegacyDuplicatesLocked(provider) {
 			changed = true
 		}
@@ -1179,7 +1181,7 @@ func (s *Store) repairLocked() bool {
 	if s.unsuppressSurvivorsLocked() {
 		changed = true
 	}
-	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok"} {
+	for _, provider := range []string{"devin", "claude", "codex", "antigravity", "grok", "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn"} {
 		s.flagCrossedCopiesLocked(provider)
 	}
 	return changed
@@ -1764,6 +1766,8 @@ func accountDocument(provider string, doc map[string]any) bool {
 	case "grok":
 		_, entry := credentialid.GrokEntry(doc)
 		return entry != nil
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
+		return str(doc["access_token"]) != "" || str(doc["refresh_token"]) != ""
 	}
 	return false
 }
@@ -1810,7 +1814,7 @@ func docHash(doc map[string]any) string {
 
 func supported(provider string) bool {
 	switch provider {
-	case "devin", "claude", "codex", "antigravity", "grok":
+	case "devin", "claude", "codex", "antigravity", "grok", "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
 		return true
 	}
 	return false
@@ -1831,6 +1835,11 @@ func readBackHash(provider, kind string, doc map[string]any) string {
 	if provider == "devin" && kind == "devin-cli" {
 		return docHash(map[string]any{"windsurf_api_key": quota.DevinAPIKey(doc), "org_id": quota.DevinOrg(doc)})
 	}
+	switch provider {
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
+		access, refresh := tokenPair(provider, doc)
+		return docHash(map[string]any{"access_token": access, "refresh_token": refresh})
+	}
 	if provider == "antigravity" && kind == "vscdb" {
 		token := obj(doc["token"])
 		if token == nil {
@@ -1849,7 +1858,7 @@ func readBackHash(provider, kind string, doc map[string]any) string {
 }
 
 func sortProfiles(p []Profile) {
-	order := map[string]int{"devin": 0, "claude": 1, "codex": 2, "antigravity": 3, "grok": 4}
+	order := map[string]int{"devin": 0, "claude": 1, "codex": 2, "antigravity": 3, "grok": 4, "workbuddy": 5, "workbuddyai": 6, "codebuddy": 7, "codebuddycn": 8, "trae": 9, "traecn": 10}
 	sort.SliceStable(p, func(i, j int) bool {
 		if p[i].Provider != p[j].Provider {
 			return order[p[i].Provider] < order[p[j].Provider]
@@ -1891,6 +1900,10 @@ func writePrivate(path string, b []byte) error {
 // switchDocument removes fields this app added for naming; switching must
 // put back only what the agent itself writes.
 func switchDocument(provider string, doc map[string]any) map[string]any {
+	switch provider {
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
+		return doc
+	}
 	if _, ok := doc["email"]; !ok {
 		return doc
 	}

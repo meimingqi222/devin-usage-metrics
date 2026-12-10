@@ -60,7 +60,7 @@ type accountUIState struct {
 	devinErr                                                                        bool
 }
 
-var accountProviders = []string{"devin", "claude", "codex", "antigravity", "grok"}
+var accountProviders = []string{"devin", "claude", "codex", "antigravity", "grok", "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn"}
 
 func (a *App) profilesFor(provider string) []accounts.Profile {
 	var out []accounts.Profile
@@ -160,7 +160,7 @@ func (a *App) accountsOpen() bool { return a.screen == "accounts" }
 
 func switchableProvider(provider string) bool {
 	switch provider {
-	case "devin", "claude", "codex", "antigravity", "grok":
+	case "devin", "claude", "codex", "antigravity", "grok", "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn":
 		return true
 	}
 	return false

@@ -45,6 +45,18 @@ func providerName(provider string) string {
 		return "Devin"
 	case "antigravity":
 		return "Antigravity"
+	case "workbuddy":
+		return "WorkBuddy"
+	case "workbuddyai":
+		return "WorkBuddy AI"
+	case "codebuddy":
+		return "CodeBuddy"
+	case "codebuddycn":
+		return "CodeBuddy CN"
+	case "trae":
+		return "Trae"
+	case "traecn":
+		return "Trae CN"
 	}
 	return provider
 }
@@ -60,6 +72,12 @@ func providerColor(provider string) ui.Color {
 		return ui.Hex("#4cc2ff")
 	case "Antigravity":
 		return ui.Hex("#4285f4")
+	case "WorkBuddy", "WorkBuddy AI":
+		return ui.Hex("#00a870")
+	case "CodeBuddy", "CodeBuddy CN":
+		return ui.Hex("#006eff")
+	case "Trae", "Trae CN":
+		return ui.Hex("#f79009")
 	}
 	return ui.Hex("#e6e6ee")
 }

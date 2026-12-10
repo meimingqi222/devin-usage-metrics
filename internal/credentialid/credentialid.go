@@ -116,6 +116,18 @@ func Of(provider string, doc map[string]any) Identity {
 			}
 			return Identity{Stable: join(email, str(entry["user_id"])), Email: email, Plan: str(entry["plan"])}
 		}
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn":
+		email := PlausibleEmail(str(doc["email"]))
+		uid := str(doc["uid"])
+		enterprise := str(doc["enterprise_id"])
+		return Identity{Stable: join(email, uid, enterprise), Email: email}
+	case "trae", "traecn":
+		email := PlausibleEmail(str(doc["email"]))
+		uid := str(doc["user_id"])
+		if uid == "" {
+			uid = str(doc["uid"])
+		}
+		return Identity{Stable: join(email, uid), Email: email, Plan: str(doc["plan_type"])}
 	case "devin":
 		email := str(doc["email"])
 		if email == "" {
@@ -196,7 +208,7 @@ func Claims(provider string, doc map[string]any) Identity {
 		return Identity{Stable: join(str(claims["email"]), str(claims["sub"])), Email: str(claims["email"])}
 	case "grok":
 		return Of(provider, doc)
-	case "devin":
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn", "trae", "traecn", "devin":
 		return Of(provider, doc)
 	}
 	return Identity{}
@@ -219,6 +231,18 @@ func Label(provider string, id Identity) string {
 		return "Antigravity"
 	case "grok":
 		return "Grok"
+	case "workbuddy":
+		return "WorkBuddy"
+	case "workbuddyai":
+		return "WorkBuddy AI"
+	case "codebuddy":
+		return "CodeBuddy"
+	case "codebuddycn":
+		return "CodeBuddy CN"
+	case "trae":
+		return "Trae"
+	case "traecn":
+		return "Trae CN"
 	case "devin":
 		return "Devin"
 	}

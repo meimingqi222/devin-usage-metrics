@@ -1,0 +1,240 @@
+package quota
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTencentPostUsageUsesV2BillingRoute(t *testing.T) {
+	var gotPath, gotBody string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		body := make([]byte, r.ContentLength)
+		_, _ = r.Body.Read(body)
+		gotBody = string(body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":0,"data":{"Accounts":[],"TotalCount":0}}`))
+	}))
+	defer server.Close()
+	_, err := tencentPostUsage(t.Context(), server.URL, "get-user-resource-summary", map[string]string{}, object{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotPath != "/v2/billing/meter/get-user-resource-summary" {
+		t.Fatalf("path = %q body %q", gotPath, gotBody)
+	}
+}
+
+func TestParseTencentQuotaOfficialResourceShape(t *testing.T) {
+	usage := object{"data": object{"Response": object{"Data": object{"Accounts": []any{
+		object{"Status": 0, "PackageCode": "TCACA_code_002_AkiJS3ZHF5", "PackageName": "Pro", "CycleCapacitySizePrecise": "100", "CycleCapacityRemainPrecise": "25", "DeductionEndTime": time.Now().Add(48 * time.Hour).Unix()},
+		object{"Status": 0, "PackageCode": "TCACA_code_009_0XmEQc2xOf", "PackageName": "Add-on", "CycleCapacitySizePrecise": "50", "CycleCapacityRemainPrecise": "40"},
+		object{"Status": 2, "PackageCode": "TCACA_code_001_PqouKr6QWV", "PackageName": "Expired", "CycleCapacitySizePrecise": "999", "CycleCapacityRemainPrecise": "999"},
+	}}}}}
+	result := parseTencentQuota(usage, object{})
+	if result.Plan != "pro" {
+		t.Fatalf("plan = %q", result.Plan)
+	}
+	if len(result.Windows) != 2 {
+		t.Fatalf("windows = %#v", result.Windows)
+	}
+	if result.Windows[0].UsedPercent != 75 {
+		t.Fatalf("pro percent = %v", result.Windows[0].UsedPercent)
+	}
+	if result.Windows[1].UsedPercent != 20 {
+		t.Fatalf("add-on percent = %v", result.Windows[1].UsedPercent)
+	}
+	if result.Extra != "65 / 150 credits" {
+		t.Fatalf("extra = %q", result.Extra)
+	}
+}
+
+func TestParseTencentQuotaNormalizesCreditsResources(t *testing.T) {
+	usage := object{"resources": []any{
+		object{"commodity_code": "TCACA_code_enterprise", "name": "Enterprise", "total": "200", "remaining": "150"},
+	}}
+	result := parseTencentQuota(usage, object{})
+	if result.Plan != "enterprise" || len(result.Windows) != 1 || result.Windows[0].UsedPercent != 25 {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestCanonicalTencentSessionReadsRootAndNestedFields(t *testing.T) {
+	doc := canonicalTencentSession(object{
+		"accessToken": "u-1+access", "refreshToken": "refresh", "expiresAt": float64(1800000000),
+		"domain": "copilot.tencent.com", "uid": "u-1", "enterpriseId": "ent-1",
+		"account": object{"nickname": "User", "enterpriseName": "Enterprise"},
+		"auth":    object{"accessToken": "nested-access"},
+	})
+	if doc["access_token"] != "access" || doc["refresh_token"] != "refresh" || doc["uid"] != "u-1" {
+		t.Fatalf("doc = %#v", doc)
+	}
+	if doc["expires_at"] != int64(1800000000000) || doc["enterprise_id"] != "ent-1" || doc["email"] != "User" {
+		t.Fatalf("doc = %#v", doc)
+	}
+}
+
+func TestUpdateTencentSessionKeepsRelativeExpiresIn(t *testing.T) {
+	expires := time.Now().Add(time.Hour).UnixMilli()
+	doc := object{"access_token": "access", "refresh_token": "refresh", "expires_at": expires, "uid": "u", "nickname": "n", "email": "e"}
+	session := updateTencentSession(doc, object{}, true)
+	auth := obj(session["auth"])
+	if auth["accessToken"] != "access" || auth["expiresAt"] != expires {
+		t.Fatalf("auth = %#v", auth)
+	}
+	// Desktop CodeBuddy historically writes the absolute timestamp here; this
+	// mirrors cockpit-tools' desktop session contract.
+	if auth["expiresIn"] != expires {
+		t.Fatalf("expiresIn = %#v", auth["expiresIn"])
+	}
+	if session["accessToken"] != "u+access" || session["id"] != "Tencent-Cloud.genie-ide" {
+		t.Fatalf("session = %#v", session)
+	}
+}
+
+func TestWorkBuddyWriteAndReadPlainSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "workbuddy-desktop.info")
+	old := object{
+		"accessToken": "old-token", "refreshToken": "old-refresh", "uid": "old",
+		"auth":     object{"accessToken": "old-token", "refreshToken": "old-refresh", "domain": "copilot.tencent.com"},
+		"accounts": []any{object{"uid": "old", "lastLogin": true}, object{"uid": "other", "lastLogin": false}},
+	}
+	b, _ := json.Marshal(old)
+	if err := os.WriteFile(path, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	doc := object{"access_token": "new-token", "refresh_token": "new-refresh", "expires_at": time.Now().Add(time.Hour).UnixMilli(), "uid": "new", "nickname": "New", "email": "new@example.test", "domain": "copilot.tencent.com"}
+	if err := writeWorkBuddyAccount("workbuddy", path, doc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readWorkBuddyAccount("workbuddy", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["access_token"] != "new-token" || got["refresh_token"] != "new-refresh" || got["uid"] != "new" {
+		t.Fatalf("got = %#v", got)
+	}
+	var written object
+	b, _ = os.ReadFile(path)
+	if err := json.Unmarshal(b, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written["accessToken"] != "new-token" || str(obj(written["auth"])["accessToken"]) != "new-token" {
+		t.Fatalf("written tokens = %#v", written)
+	}
+	accounts := arr(written["accounts"])
+	if len(accounts) != 3 || obj(accounts[1])["lastLogin"] != false {
+		t.Fatalf("accounts = %#v", accounts)
+	}
+}
+
+func TestTraeCryptoRoundTrip(t *testing.T) {
+	plain := []byte(`{"accessToken":"token"}`)
+	encrypted, err := traeEncryptValue(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := traeDecryptValue(encrypted)
+	if err != nil || string(got) != string(plain) {
+		t.Fatalf("roundtrip %v %q", err, got)
+	}
+}
+
+func TestTraeWriteAndReadAccount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.json")
+	expires := time.Now().Add(time.Hour).Unix()
+	doc := object{
+		"access_token": "new-access", "refresh_token": "new-refresh", "expires_at": expires,
+		"user_id": "user-1", "email": "user@example.test", "nickname": "User", "usertag_raw": "row",
+		"provider_id": traeDefaultProviderID,
+		"auth_raw": object{
+			"deviceInfo": object{"DeviceID": "device-1"}, "deviceKeyPair": object{"privateKeyPEM": "private", "publicKeyPEM": "public"},
+		},
+		"server_raw":      object{"entitlementInfo": object{"identityStr": "Pro"}},
+		"entitlement_raw": object{"identityStr": "Pro"},
+	}
+	if err := writeTraeAccount("trae", path, doc); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "new-access") {
+		t.Fatal("auth token was written unencrypted")
+	}
+	got, err := readTraeAccount("trae", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["access_token"] != "new-access" || got["refresh_token"] != "new-refresh" || got["user_id"] != "user-1" || got["plan_type"] != "Pro" {
+		t.Fatalf("got = %#v", got)
+	}
+	root, _ := readJSONObjectFile(path)
+	if str(root[traeDeviceKeyPrefix+"device-1"]) == "" || str(root[traeUserTagKey]) == "" {
+		t.Fatalf("missing device proof or usertag: %#v", root)
+	}
+}
+
+func TestParseTraeQuotaOfficialPackShape(t *testing.T) {
+	reset := time.Now().Add(72 * time.Hour).Unix()
+	usage := object{"data": object{"user_entitlement_pack_list": []any{
+		object{"status": 1, "entitlement_base_info": object{"product_type": 0, "end_time": reset, "quota": object{"basic_usage_limit": 10, "bonus_usage_limit": 5}}, "usage": object{"basic_usage_amount": 5, "bonus_usage_amount": 1}},
+		object{"status": 1, "entitlement_base_info": object{"product_type": 6, "end_time": reset, "quota": object{"basic_usage_limit": 100, "premium_model_fast_request_limit": 1000}}, "usage": object{"basic_usage_amount": 25, "premium_model_fast_amount": 250}},
+	}}}
+	international := parseTraeQuota(usage, object{}, object{}, false)
+	if international.Plan != "ultra" || len(international.Windows) == 0 || international.Windows[0].UsedPercent != 25 {
+		t.Fatalf("international = %#v", international)
+	}
+	cn := parseTraeQuota(usage, object{}, object{}, true)
+	if cn.Windows[0].UsedPercent != 25 || cn.Extra != "750 / 1000 fast requests" {
+		t.Fatalf("cn = %#v", cn)
+	}
+	if cn.Windows[0].ResetsAt != reset+1 {
+		t.Fatalf("reset = %d want %d", cn.Windows[0].ResetsAt, reset+1)
+	}
+}
+
+func TestParseTraeQuotaNestedQuotaAndCNExpressSelection(t *testing.T) {
+	usage := object{"user_current_entitlement_list": object{"user_entitlement_pack_list": []any{
+		object{"status": 1, "display_desc": "CNExpress", "entitlement_base_info": object{"product_type": 100, "product_extra": object{"subscription_extra": object{"quota": object{"basic_usage_limit": 50, "premium_model_fast_request_limit": 200}}}}, "usage": object{"basic_usage_amount": 10, "premium_model_fast_amount": 100}},
+		object{"status": 1, "entitlement_base_info": object{"product_type": 6, "quota": object{"basic_usage_limit": 100}}, "usage": object{"basic_usage_amount": 90}},
+	}}}
+	result := parseTraeQuota(usage, object{}, object{}, true)
+	if result.Plan != "cnexpress" || result.Windows[0].UsedPercent != 50 || result.Extra != "100 / 200 fast requests" {
+		t.Fatalf("result = %#v", result)
+	}
+}
+
+func TestTraeCNPayPathsPreferV2(t *testing.T) {
+	pay, usage := traePayPaths("traecn")
+	if pay[0] != traeCNPayStatusPath || usage[0] != traeCNEntUsagePath {
+		t.Fatalf("paths = %#v %#v", pay, usage)
+	}
+	pay, usage = traePayPaths("trae")
+	if pay[0] != traePayStatusPath || usage[0] != traeEntUsagePath || len(pay) != 1 || len(usage) != 1 {
+		t.Fatalf("paths = %#v %#v", pay, usage)
+	}
+}
+
+func TestTraeHostUsesOnlyOfficialOrigins(t *testing.T) {
+	a := Account{Provider: "trae"}
+	doc := object{"auth_raw": object{"loginHost": "https://evil.example"}}
+	if got := traeHost(a, doc); got != "https://grow-normal.trae.ai" {
+		t.Fatalf("host = %q", got)
+	}
+	doc["auth_raw"] = object{"loginHost": "https://api.trae.com.cn"}
+	if got := traeHost(a, doc); got != "https://api.trae.com.cn" {
+		t.Fatalf("host = %q", got)
+	}
+	doc["auth_raw"] = object{"userRegion": object{"region": "SG"}}
+	if got := traeHost(a, doc); got != "https://growsg-normal.trae.ai" {
+		t.Fatalf("host = %q", got)
+	}
+}
