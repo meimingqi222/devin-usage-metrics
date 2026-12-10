@@ -298,6 +298,9 @@ func readTraeAccount(provider, path string) (object, error) {
 	if entitlement == nil {
 		entitlement = jsonStringObject(root[traeEntitlementKeyPrefix+traeDefaultProviderID])
 	}
+	if auth == nil {
+		auth = object{}
+	}
 	access := pickString(auth,
 		[]string{"accessToken"}, []string{"access_token"}, []string{"token"},
 		[]string{"data", "accessToken"}, []string{"data", "access_token"}, []string{"auth", "accessToken"}, []string{"auth", "token"})
