@@ -217,29 +217,36 @@ func encodeTraeUserTagMap(values map[string]string) (string, error) {
 }
 
 func traeUserTag(root object, userID string, auth, server object) string {
-	if raw := str(root[traeUserTagKey]); raw != "" {
-		if values := decodeTraeUserTagMap(raw); len(values) > 0 {
-			if userID != "" && values[userID] != "" {
-				return values[userID]
-			}
-			if len(values) == 1 {
-				for _, tag := range values {
-					return tag
-				}
-			}
+	raw := str(root[traeUserTagKey])
+	var values map[string]string
+	legacy := ""
+	if raw != "" {
+		values = decodeTraeUserTagMap(raw)
+		if userID != "" && values[userID] != "" {
+			return values[userID]
 		}
-		if !strings.Contains(raw, "{") {
-			// A legacy single tag is lower-case text.
-			if len(raw) < 128 && !strings.ContainsAny(raw, "+/=") {
-				return strings.ToLower(strings.TrimSpace(raw))
-			}
+		if values == nil && !strings.Contains(raw, "{") && len(raw) < 128 && !strings.ContainsAny(raw, "+/=") {
+			// A legacy single tag is lower-case text and remains authoritative
+			// over older auth mirrors.
+			legacy = strings.ToLower(strings.TrimSpace(raw))
 		}
+	}
+	if legacy != "" {
+		return legacy
 	}
 	for _, source := range []object{auth, server} {
 		for _, path := range [][]string{{"account", "userTag"}, {"userTag"}, {"callbackQuery", "userTag"}, {"rawQuery", "userTag"}, {"data", "userTag"}} {
 			if tag := strings.ToLower(strings.TrimSpace(str(pickPath(source, path...)))); tag != "" {
 				return tag
 			}
+		}
+	}
+	// The sole-entry map is only a compatibility fallback for captures whose
+	// auth payload omitted the tag. An explicit auth tag must win because the
+	// sole entry can belong to another account after a switch.
+	if len(values) == 1 {
+		for _, tag := range values {
+			return tag
 		}
 	}
 	return ""

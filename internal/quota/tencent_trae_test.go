@@ -208,6 +208,21 @@ func TestTraeWriteAndReadAccount(t *testing.T) {
 	}
 }
 
+func TestTraeUserTagPrefersSelectedAuthOverAmbiguousMap(t *testing.T) {
+	encoded, err := encodeTraeUserTagMap(map[string]string{"other-user": "pro"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := object{traeUserTagKey: encoded}
+	auth := object{"account": object{"userTag": "row"}}
+	if got := traeUserTag(root, "", auth, object{}); got != "row" {
+		t.Fatalf("tag = %q", got)
+	}
+	if got := traeUserTag(root, "", object{}, object{}); got != "pro" {
+		t.Fatalf("legacy sole-entry fallback = %q", got)
+	}
+}
+
 func TestWriteTraeAccountWithoutUserIDPreservesTagMap(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "storage.json")
 	encoded, err := encodeTraeUserTagMap(map[string]string{"other-user": "pro"})
