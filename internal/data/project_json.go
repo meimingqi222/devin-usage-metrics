@@ -11,8 +11,9 @@ import (
 // model/usage fields). A title projection preserves the input needed by text().
 // These schemas are immutable after initialization and follow the importer.
 type jsonProjection struct {
-	fields map[string]*jsonProjection
-	title  bool
+	fields         map[string]*jsonProjection
+	title          bool
+	deepseekStream bool
 }
 
 func keepJSON(keys ...string) *jsonProjection {
@@ -51,6 +52,14 @@ var transcriptProjections = func() map[model.Agent]*jsonProjection {
 	grok.fields["params"] = keepJSON()
 	grok.fields["params"].fields["update"] = keepJSON("sessionUpdate", "usage")
 	result[model.Grok] = grok
+	deepseek := keepJSON("type", "id", "createdAt", "cwd", "time", "seq")
+	deepseekData := keepJSON("turn", "step", "title", "provider", "model", "usage")
+	deepseekData.fields["content"] = title
+	deepseekData.fields["message"] = keepJSON("id", "source")
+	deepseekData.fields["header"] = keepJSON("config")
+	deepseekData.fields["stream"] = &jsonProjection{deepseekStream: true}
+	deepseek.fields["data"] = deepseekData
+	result[model.DeepSeek] = deepseek
 	return result
 }()
 
@@ -93,6 +102,28 @@ func projectJSONValue(raw []byte, p *jsonProjection) (any, error) {
 			return v
 		})
 		return title, err
+	}
+	if p != nil && p.deepseekStream && raw[0] == '[' {
+		v, err := decode(raw)
+		if err != nil {
+			return nil, err
+		}
+		items, _ := v.([]any)
+		out := make([]any, 0, len(items))
+		for _, item := range items {
+			record, _ := item.(obj)
+			kept := obj{}
+			for _, key := range []string{"type", "time", "time0"} {
+				if value, ok := record[key]; ok {
+					kept[key] = value
+				}
+			}
+			if str(get(record, "chunk", "type")) == "usage" {
+				kept["chunk"] = obj{"type": "usage", "usage": get(record, "chunk", "usage")}
+			}
+			out = append(out, kept)
+		}
+		return out, nil
 	}
 	if p == nil || raw[0] != '{' {
 		return decode(raw)

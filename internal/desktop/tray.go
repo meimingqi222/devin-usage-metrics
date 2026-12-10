@@ -79,7 +79,7 @@ type trayCostItem struct {
 }
 
 func trayAgentColor(agent model.Agent) ui.Color {
-	colors := map[model.Agent]string{model.Claude: "#d97757", model.Codex: "#10b981", model.Devin: "#0284c7", model.Antigravity: "#3b82f6", model.OpenCode: "#fbbf24"}
+	colors := map[model.Agent]string{model.Claude: "#d97757", model.Codex: "#10b981", model.Devin: "#0284c7", model.Antigravity: "#3b82f6", model.OpenCode: "#fbbf24", model.DeepSeek: "#06b6d4"}
 	if color := colors[agent]; color != "" {
 		return ui.Hex(color)
 	}
@@ -144,7 +144,7 @@ func (a *App) trayOverview(now time.Time) ([]trayCostItem, float64, float64) {
 	}
 	var items []trayCostItem
 	var cost, tokens float64
-	for _, agent := range []model.Agent{model.Claude, model.Codex, model.Devin, model.Antigravity, model.OpenCode} {
+	for _, agent := range []model.Agent{model.Claude, model.Codex, model.Devin, model.Antigravity, model.OpenCode, model.DeepSeek} {
 		item := trayCostItem{name: agent.Label(), color: trayAgentColor(agent)}
 		item.cost, item.tokens = a.localUsage(agent, start, end)
 		if item.cost > 0 || item.tokens > 0 {
@@ -174,7 +174,7 @@ func (a *App) trayView(c *ui.Context) {
 	a.theme(c)
 	loading := a.busy["quota"]
 	overviewLoading := false
-	for _, agent := range []model.Agent{model.Claude, model.Codex, model.Devin, model.Antigravity, model.OpenCode} {
+	for _, agent := range []model.Agent{model.Claude, model.Codex, model.Devin, model.Antigravity, model.OpenCode, model.DeepSeek} {
 		overviewLoading = overviewLoading || a.busy[string(agent)]
 	}
 	if a.trayUI.wasLoading && !loading {

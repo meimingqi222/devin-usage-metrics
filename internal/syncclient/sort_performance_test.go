@@ -36,3 +36,11 @@ func TestPublishSessionSortReference(t *testing.T) {
 		t.Fatal("session publication order changed")
 	}
 }
+
+func TestV3AgentNamesCoverSupportedAgents(t *testing.T) {
+	for _, agent := range model.Agents {
+		if v3AgentNames[agent] == "" {
+			t.Fatalf("%s has no stable v3 publication name", agent)
+		}
+	}
+}

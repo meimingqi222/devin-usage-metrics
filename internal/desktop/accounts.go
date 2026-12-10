@@ -643,6 +643,28 @@ func accountButton(c *ui.Context, label string, accent bool) ui.Element {
 	return b
 }
 
+// setAccountSwitching keeps a slow store mutation off the UI thread: a
+// Keychain approval elsewhere in the account store can legitimately wait for
+// the user, while the toggle itself must stay responsive.
+func (a *App) setAccountSwitching(on bool) {
+	a.accountUI.enabled = on
+	a.work("account-enabled", func() func() {
+		err := a.accountStore.SetEnabled(on)
+		return func() {
+			if err != nil {
+				a.message = err.Error()
+				a.accountUI.enabled = !on
+				return
+			}
+			if on {
+				a.refreshQuota(true)
+			} else {
+				a.lockAccountSync()
+			}
+		}
+	})
+}
+
 // accountsView is the Accounts page: the one place that manages saved
 // accounts, switching and account sync. It replaced a dialog that also held
 // all of this behind a 380px scroll, with sync split off into Settings and
@@ -708,13 +730,7 @@ func (a *App) accountsView(c *ui.Context) {
 				a.accountUI.enabled = before
 				a.accountUI.disableConfirm = true
 			} else if a.accountUI.enabled != before {
-				if err := a.accountStore.SetEnabled(a.accountUI.enabled); err != nil {
-					a.message = err.Error()
-				} else if a.accountUI.enabled {
-					a.refreshQuota(true)
-				} else {
-					a.lockAccountSync()
-				}
+				a.setAccountSwitching(a.accountUI.enabled)
 			}
 			a.accountSyncSettings(c)
 		})
@@ -814,11 +830,7 @@ func (a *App) disableSwitchingConfirm(c *ui.Context) {
 	}
 	text := a.t("Turn off account switching? Account sync pauses too, and turning it back on may ask for the sync password again. Saved accounts stay on this device.", "关闭账号切换？账号同步也会暂停，再次开启时可能需要重新输入同步密码。已保存的账号会保留在本机。")
 	if dangerConfirm(c, &a.accountUI.disableConfirm, a.t("Turn off account switching", "关闭账号切换"), text, a.t("Cancel", "取消"), a.t("Turn off", "关闭")) == 1 {
-		if err := a.accountStore.SetEnabled(false); err != nil {
-			a.message = err.Error()
-		} else {
-			a.lockAccountSync()
-		}
+		a.setAccountSwitching(false)
 	}
 }
 

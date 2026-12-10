@@ -233,7 +233,10 @@ func (s *Store) snapshotLocked() (Backup, []SkippedAccount, error) {
 		// refresh that rewrites the file with new tokens is a change; a
 		// touch that only bumps mtime is not.
 		if p.Credentials != "" && hash != p.Credentials {
-			stamp = max(stamp, time.Now().UnixNano())
+			// Coarse file and wall-clock resolution can leave a rotation in
+			// the same tick as the original save; sync ordering still needs a
+			// strictly newer credential timestamp.
+			stamp = max(stamp+1, time.Now().UnixNano())
 			if info, err := os.Stat(s.credentialPath(p.Provider, p.ID)); err == nil {
 				stamp = max(stamp, info.ModTime().UnixNano())
 			}

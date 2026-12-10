@@ -8,7 +8,7 @@ Local coding-agent analytics, now implemented in **Go + [MyGo native UI](https:/
 
 ## Features
 
-- Twelve local history importers: Devin, Claude Code, Codex, Step Code, Antigravity, Grok Build, ZCode, OpenCode, pi-agent, omp, MimoCode, WorkBuddy / CodeBuddy.
+- Local history importers: Devin, Claude Code, Codex, Step Code, Antigravity, Grok Build, ZCode, OpenCode, pi-agent, omp, MimoCode, WorkBuddy / CodeBuddy, DimAgent, and DeepSeek Harness.
 - Daily (15), weekly (12), and monthly (12) calendar buckets, stacked token charts, per-model distributions, recorded/API-equivalent costs, and device filtering.
 - Latest 500 sessions, search, token totals, model resolution, timestamps, median TTFT and resume commands.
 - Live quotas for Claude, Codex, Grok, Devin and Antigravity, including cached/stale results and rate-limit cooldowns. Keychain discovery requires opt-in.
@@ -75,6 +75,8 @@ The sync server is a separate, existing Go module:
 | omp | `~/.omp/agent/sessions/**/*.jsonl` |
 | MimoCode | platform data directory `mimocode/mimocode.db` |
 | WorkBuddy | `~/.{workbuddy,workbuddy-ai,codebuddy}/projects/**/*.jsonl`; `WORKBUDDY_CONFIG_DIR` / `CODEBUDDY_CONFIG_DIR` supported |
+| DimAgent | `~/.dimcode-alpha/rust/dimcode.sqlite`, `~/.dimcode/rust/dimcode.sqlite`, `~/.dimcode/v2/dimcode.sqlite` |
+| DeepSeek Harness | `$DSH_HOME/sessions/**/session*.jsonl(.zstd)`, default `~/.dsh` |
 
 The Go disk cache has a five-minute TTL and is separate from Rust snapshots. Reload bypasses snapshots. Transcript/database signatures support in-process reuse. Reads never modify session databases.
 

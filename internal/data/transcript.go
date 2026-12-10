@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 	"github.com/meimingqi222/devin-usage-metrics/internal/sqlite"
 )
@@ -58,7 +60,7 @@ var ErrNoTranscript = errors.New("no readable conversation for this session")
 
 // TranscriptSupported reports whether Transcript can read agent's sessions.
 func TranscriptSupported(a model.Agent) bool {
-	return a == model.Claude || a == model.Codex || a == model.Devin
+	return a == model.Claude || a == model.Codex || a == model.Devin || a == model.DeepSeek
 }
 
 // Transcript reads a local session's conversation from its source, read-only
@@ -69,7 +71,7 @@ func Transcript(ctx context.Context, s model.Session, files map[string]string) (
 	var parts []Part
 	var err error
 	switch s.Agent {
-	case model.Claude, model.Codex:
+	case model.Claude, model.Codex, model.DeepSeek:
 		p := transcriptFile(s, files)
 		if p == "" {
 			return nil, false, ErrNoTranscript
@@ -137,7 +139,20 @@ func jsonlTranscript(a model.Agent, p string) ([]Part, error) {
 		return nil, e
 	}
 	defer f.Close()
-	sc := bufio.NewScanner(f)
+	var r io.Reader = f
+	if a == model.DeepSeek && strings.HasSuffix(p, ".zstd") {
+		zr, e := zstd.NewReader(f)
+		if e != nil {
+			return nil, e
+		}
+		defer zr.Close()
+		plain, e := io.ReadAll(zr)
+		if e != nil && len(plain) == 0 {
+			return nil, e
+		}
+		r = bytes.NewReader(plain)
+	}
+	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 1<<20), 64<<20)
 	var parts []Part
 	for sc.Scan() {
@@ -145,9 +160,12 @@ func jsonlTranscript(a model.Agent, p string) ([]Part, error) {
 		if !ok {
 			continue
 		}
-		if a == model.Claude {
+		switch a {
+		case model.Claude:
 			parts = append(parts, claudeParts(v)...)
-		} else {
+		case model.DeepSeek:
+			parts = append(parts, deepseekParts(v)...)
+		default:
 			parts = append(parts, codexParts(v)...)
 		}
 	}
@@ -222,6 +240,35 @@ func codexParts(v obj) []Part {
 			return []Part{{Kind: PartToolResult, Text: s}}
 		}
 		return []Part{{Kind: PartToolResult, Text: blockText(out)}}
+	}
+	return nil
+}
+
+func deepseekParts(v obj) []Part {
+	d, _ := v["data"].(obj)
+	switch str(v["type"]) {
+	case "user/message":
+		if str(get(d, "source", "kind")) != "user" {
+			return nil // runtime context and other injected records are not user speech
+		}
+		return textPart(true, blockText(d["content"]))
+	case "assistant/message":
+		var out []Part
+		for _, b := range asList(get(d, "message", "content")) {
+			switch str(get(b, "type")) {
+			case "text":
+				out = append(out, textPart(false, str(get(b, "text")))...)
+			case "reasoning":
+				if t := strings.TrimSpace(str(get(b, "text"))); t != "" {
+					out = append(out, Part{Kind: PartThinking, Text: t})
+				}
+			case "tool-call":
+				out = append(out, Part{Kind: PartToolCall, Name: str(get(b, "name")), Text: str(get(b, "arguments"))})
+			}
+		}
+		return out
+	case "tool/result":
+		return []Part{{Kind: PartToolResult, Text: blockText(get(d, "message", "content"))}}
 	}
 	return nil
 }

@@ -115,6 +115,14 @@ func TestRequestBillingRegressions(t *testing.T) {
 		t.Fatal("unknown routing prefix should use origin")
 	}
 	near(t, got, sonnet)
+	for _, name := range []string{"deepseek-official/deepseek-flash", "deepseek-official/deepseek-v4-flash"} {
+		withWrite, priced := pricing.Cost(model.Turn{Agent: model.DeepSeek, Model: name, InputTokens: 100, OutputTokens: 20, CacheReadTokens: 40, CacheCreationTokens: 30}, "")
+		asInput, inputPriced := pricing.Cost(model.Turn{Agent: model.DeepSeek, Model: name, InputTokens: 130, OutputTokens: 20, CacheReadTokens: 40}, "")
+		if !priced || !inputPriced {
+			t.Fatalf("DeepSeek Harness route unpriced: %s", name)
+		}
+		near(t, withWrite, asInput)
+	}
 	if _, priced := pricing.Cost(model.Turn{Agent: model.Codex, Model: "openai/claude-sonnet-5-5", CacheReadTokens: 1e6}, ""); priced {
 		t.Fatal("known channel must not inherit another origin")
 	}

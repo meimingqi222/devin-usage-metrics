@@ -192,10 +192,9 @@ func TestDevinNamedAccountSyncsAndSwitchesElsewhere(t *testing.T) {
 	}
 
 	// The same CLI on another device: its own sign-in is captured, then the
-	// named account arrives and can be switched to.
-	t.Setenv("APPDATA", filepath.Join(h, "other-appdata"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, "other-config"))
-	other := Open()
+	// named account arrives and can be switched to. Use an explicit store root:
+	// os.UserConfigDir ignores XDG_CONFIG_HOME on macOS.
+	other := &Store{dir: filepath.Join(h, "other-device", "devin-usage-metrics"), active: map[string]string{}, suspect: map[string]bool{}}
 	if err := other.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}

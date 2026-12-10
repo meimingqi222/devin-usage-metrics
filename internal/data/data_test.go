@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/klauspost/compress/zstd"
 	"github.com/meimingqi222/devin-usage-metrics/internal/analytics"
 	"github.com/meimingqi222/devin-usage-metrics/internal/data"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
@@ -1211,5 +1212,71 @@ func TestClaudeAndCodexTiming(t *testing.T) {
 	}
 	if xd.Turns[2].TTFTMs != 0 || xd.Turns[2].TotalTimeMs != 12000 {
 		t.Errorf("codex multi-call turn[2]: ttft=%v total=%v, want 0/12000", xd.Turns[2].TTFTMs, xd.Turns[2].TotalTimeMs)
+	}
+}
+
+func TestDeepSeekHarnessJSONLGenerationAndUsage(t *testing.T) {
+	h := env(t)
+	base := ".dsh/sessions/--project--/abc/"
+	write(t, h, base+"session.v3.jsonl", `{"type":"session","version":3,"id":"old","createdAt":1700000000000,"cwd":"/bad","isSeeded":false,"delegationDepth":0}
+{"type":"assistant/message","time":1700000000100,"data":{"turn":1,"step":1,"message":{"id":"old","source":{"provider":"deepseek-official","model":"deepseek-v4-flash"}},"usage":{"inputTokens":999,"outputTokens":999}}}
+`)
+	write(t, h, base+"session.v4.jsonl", `{"type":"session","version":4,"id":"s","createdAt":1700000000000,"cwd":"/project","isSeeded":false,"delegationDepth":0}
+{"type":"request/header","time":1700000000001,"data":{"header":{"config":{"provider":"deepseek-official","model":"deepseek-v4-flash"}},"reason":"initial"}}
+{"type":"turn/start","time":1700000000010,"data":{"turn":1}}
+{"type":"user/message","time":1700000000011,"data":{"role":"user","id":"u1","content":[{"type":"text","text":"hello harness"}]}}
+{"type":"step/start","time":1700000000020,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","time":1700000000120,"data":{"turn":1,"step":1,"message":{"id":"m1","role":"assistant","source":{"provider":"deepseek-official","model":"deepseek-v4-flash"}},"usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":30,"cacheWriteTokens":5},"stream":[{"type":"chunk","time":1700000000070,"chunk":{"type":"usage","usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":30,"cacheWriteTokens":5}}}]}}
+{"type":"session/title","time":1700000000121,"data":{"title":"Harness title"}}
+`)
+	d := data.Load(model.DeepSeek, 0, 1800000000, true)
+	check(t, d, 1)
+	r := d.Turns[0]
+	if r.InputTokens != 100 || r.OutputTokens != 20 || r.CacheReadTokens != 30 || r.CacheCreationTokens != 5 || r.Model != "deepseek-official/deepseek-v4-flash" || r.DedupKey != "m1" {
+		t.Fatalf("wrong deepseek turn %+v", r)
+	}
+	if r.TTFTMs != 50 || r.TotalTimeMs != 50 {
+		t.Fatalf("wrong deepseek timing %+v", r)
+	}
+	if len(d.Sessions) != 1 || d.Sessions[0].ID != "s" || d.Sessions[0].Title != "Harness title" || d.Sessions[0].WorkingDirectory != "/project" || d.Sessions[0].InputTokens != 100 {
+		t.Fatalf("wrong deepseek session %+v", d.Sessions)
+	}
+}
+
+func TestDeepSeekHarnessZstdConcatenatedFrames(t *testing.T) {
+	h := env(t)
+	header := []byte(`{"type":"session","version":4,"id":"z","createdAt":1700000000000,"cwd":"/project","isSeeded":false,"delegationDepth":0}
+`)
+	events := []byte(`{"type":"request/context","time":1700000000001,"data":{"provider":"deepseek-official","model":"deepseek-v4-flash"}}
+{"type":"step/start","time":1700000000010,"data":{"turn":1,"step":1}}
+{"type":"assistant/attempt","time":1700000000100,"data":{"turn":1,"step":1,"stream":[{"type":"chunk","time":1700000000090,"chunk":{"type":"usage","usage":{"inputTokens":7,"outputTokens":3,"cacheReadTokens":2,"cacheWriteTokens":1}}}]}}
+`)
+	var compressed []byte
+	for _, part := range [][]byte{header, events} {
+		var buf strings.Builder
+		w, err := zstd.NewWriter(&buf)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write(part); err != nil {
+			t.Fatal(err)
+		}
+		if err = w.Close(); err != nil {
+			t.Fatal(err)
+		}
+		compressed = append(compressed, buf.String()...)
+	}
+	path := filepath.Join(h, ".dsh/sessions/--project--/z/session.v4.jsonl.zstd")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, compressed, 0600); err != nil {
+		t.Fatal(err)
+	}
+	d := data.Load(model.DeepSeek, 0, 1800000000, true)
+	check(t, d, 1)
+	r := d.Turns[0]
+	if r.InputTokens != 7 || r.OutputTokens != 3 || r.CacheReadTokens != 2 || r.CacheCreationTokens != 1 || r.Model != "deepseek-official/deepseek-v4-flash" {
+		t.Fatalf("wrong compressed deepseek turn %+v", r)
 	}
 }
