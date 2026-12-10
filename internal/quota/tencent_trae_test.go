@@ -351,6 +351,22 @@ func TestUpdateTencentSessionDropsOutgoingTokenAliases(t *testing.T) {
 	}
 }
 
+func TestUpdateTencentSessionPreservesSelectedLoginMetadata(t *testing.T) {
+	refreshExpires := time.Now().Add(24 * time.Hour).UnixMilli()
+	doc := object{
+		"access_token": "target-access",
+		"session": object{"auth": object{
+			"accessToken": "target-access", "sessionState": "target-session", "scope": "target-scope",
+			"refreshExpiresAt": refreshExpires, "refreshExpiresIn": float64(3600),
+		}},
+	}
+	session := updateTencentSession(doc, object{}, true)
+	auth := obj(session["auth"])
+	if auth["sessionState"] != "target-session" || auth["scope"] != "target-scope" || int64(numberValue(auth["refreshExpiresAt"])) != refreshExpires || int64(numberValue(auth["refreshExpiresIn"])) != 3600 {
+		t.Fatalf("auth = %#v", auth)
+	}
+}
+
 func TestTencentSessionSwitchDoesNotRetainOutgoingPrivateAuthState(t *testing.T) {
 	doc := object{
 		"access_token": "target-access",

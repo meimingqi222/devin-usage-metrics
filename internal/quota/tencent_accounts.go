@@ -344,8 +344,12 @@ func updateTencentSession(doc, _ object, international bool) object {
 	if uid == "" {
 		uid = firstString(account, "uid", "id")
 	}
-	auth := object{}
-	tokenType := str(doc["token_type"])
+	auth := tencentCapturedAuth(doc)
+	clearTencentAuthIdentity(auth)
+	tokenType := firstString(auth, "tokenType", "token_type")
+	if tokenType == "" {
+		tokenType = str(doc["token_type"])
+	}
 	if tokenType == "" {
 		tokenType = "Bearer"
 	}
