@@ -45,7 +45,7 @@ func (a *App) theme(c *ui.Context) {
 
 // Rust uses div-based controls, not the toolkit's default raised buttons.
 func textButton(c *ui.Context, label string, active bool) ui.Element {
-	b := ui.ButtonBase(c).Label(label).FontSize(12).FixedLineHeight(20).Height(28).Padding(4, 8).Radius(4).Border(0, ui.Color{}).Background(ui.Color{}).TextColor(c.Theme().TextMuted)
+	b := ui.ButtonBase(c).Label(label).FontSize(12).FixedLineHeight(20).Height(28).Padding(4, 8).Radius(4).Border(0, ui.Color{}).Background(ui.Color{}).TextColor(c.Theme().TextMuted).Transition(navColorTransition)
 	b.Children(func() { ui.Text(c, label).NoWrap() })
 	if b.Hovered() {
 		b.Background(c.Theme().SurfaceHover)
@@ -80,22 +80,22 @@ func (a *App) View(c *ui.Context) {
 				return
 			}
 			if a.screen == "quota" {
-				ui.Scroll(c.Key("quota")).Grow(1).Padding(16).Gap(12).Children(func() { a.quotaView(c) })
+				ui.Scroll(c.Key("quota")).Grow(1).Padding(16).Gap(12).Transition(pageTransition).Children(func() { a.quotaView(c) })
 				return
 			}
 			if a.screen == "ext" {
-				ui.Scroll(c.Key("ext")).Grow(1).Padding(16).Gap(12).Children(func() { a.extView(c) })
+				ui.Scroll(c.Key("ext")).Grow(1).Padding(16).Gap(12).Transition(pageTransition).Children(func() { a.extView(c) })
 				return
 			}
 			if a.screen == "accounts" {
-				ui.Scroll(c.Key("accounts")).Grow(1).Padding(16).Gap(12).Children(func() { a.accountsView(c) })
+				ui.Scroll(c.Key("accounts")).Grow(1).Padding(16).Gap(12).Transition(pageTransition).Children(func() { a.accountsView(c) })
 				return
 			}
 			if a.tab == "usage" {
-				ui.Column(c).Grow(1).MinHeight(0).MinWidth(0).Padding(16).Gap(12).Children(func() { a.usageView(c) })
+				ui.Column(c.Key("usage")).Grow(1).MinHeight(0).MinWidth(0).Padding(16).Gap(12).Transition(pageTransition).Children(func() { a.usageView(c) })
 				return
 			}
-			ui.Scroll(c.Key(a.tab)).Grow(1).Padding(16).Gap(12).Children(func() {
+			ui.Scroll(c.Key(a.tab)).Grow(1).Padding(16).Gap(12).Transition(pageTransition).Children(func() {
 				if a.tab == "sessions" {
 					a.sessionsView(c)
 				} else {
@@ -150,6 +150,15 @@ var (
 	periodActive  = ui.Hex("#232a39")
 	syncOnColor   = ui.Hex("#10b981")
 	syncFailColor = ui.Hex("#f87171")
+)
+
+// Keep motion quiet: navigation colors settle quickly, while page changes use
+// a short fade with only a few pixels of movement. MyGo reduces or removes
+// this automatically when the OS asks for reduced motion.
+var (
+	navColorTransition = ui.ElementTransition{Colors: true, Duration: 90 * time.Millisecond}
+	pageEnterMotion    = ui.Motion{Y: 8, Opacity: .25}
+	pageTransition     = ui.ElementTransition{Position: true, Enter: &pageEnterMotion, Duration: 120 * time.Millisecond}
 )
 
 const (
@@ -216,7 +225,7 @@ func (a *App) sidebar(c *ui.Context) {
 		ui.Column(c).Padding(10, 14).Gap(8).Background(footerColor).BorderWidth(1, 0, 0, 0).BorderColor(t.Border).Children(func() {
 			a.syncStatus(c)
 			ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
-				settings := ui.ButtonBase(c).Label(a.t("Settings", "设置")).Padding(2, 4).Margin(0, 0, 0, -4).Radius(4).Border(0, ui.Color{}).Background(ui.Color{}).TextColor(t.TextMuted)
+				settings := ui.ButtonBase(c).Label(a.t("Settings", "设置")).Padding(2, 4).Margin(0, 0, 0, -4).Radius(4).Border(0, ui.Color{}).Background(ui.Color{}).TextColor(t.TextMuted).Transition(navColorTransition)
 				if settings.Hovered() {
 					settings.TextColor(t.Text)
 				}
@@ -238,7 +247,7 @@ func (a *App) sidebar(c *ui.Context) {
 
 func (a *App) quotaEntry(c *ui.Context) {
 	t := c.Theme()
-	r := ui.Row(c).Margin(0, 10, 4).Padding(7, 10).Gap(7).Radius(6).Background(controlColor).Border(1, t.Border).AlignItems(ui.Center).Label(a.t("Live quotas", "实时配额")).Focusable()
+	r := ui.Row(c.Key("nav/quota")).Margin(0, 10, 4).Padding(7, 10).Gap(7).Radius(6).Background(controlColor).Border(1, t.Border).AlignItems(ui.Center).Label(a.t("Live quotas", "实时配额")).Focusable().Transition(navColorTransition)
 	switch {
 	case a.screen == "quota":
 		r.Background(t.Accent.Alpha(.12)).Border(1, t.Accent.Alpha(.35))
@@ -262,7 +271,7 @@ func (a *App) quotaEntry(c *ui.Context) {
 // and account sync are managed.
 func (a *App) accountsEntry(c *ui.Context) {
 	t := c.Theme()
-	r := ui.Row(c).Margin(0, 10, 4).Padding(7, 10).Gap(7).Radius(6).Background(controlColor).Border(1, t.Border).AlignItems(ui.Center).Label(a.t("Accounts", "账号")).Focusable()
+	r := ui.Row(c.Key("nav/accounts")).Margin(0, 10, 4).Padding(7, 10).Gap(7).Radius(6).Background(controlColor).Border(1, t.Border).AlignItems(ui.Center).Label(a.t("Accounts", "账号")).Focusable().Transition(navColorTransition)
 	switch {
 	case a.screen == "accounts":
 		r.Background(t.Accent.Alpha(.12)).Border(1, t.Accent.Alpha(.35))
@@ -329,7 +338,7 @@ func (a *App) agentItem(c *ui.Context, agent model.Agent) {
 	t := c.Theme()
 	active := a.screen == "history" && a.agent == agent
 	installed := a.installed[agent] || a.counts[agent] > 0
-	r := ui.Row(c.Key(string(agent))).Height(30).Shrink(0).Padding(0, 8).Gap(8).Radius(6).AlignItems(ui.Center).Label(agent.Label()).Focusable()
+	r := ui.Row(c.Key(string(agent))).Height(30).Shrink(0).Padding(0, 8).Gap(8).Radius(6).AlignItems(ui.Center).Label(agent.Label()).Focusable().Transition(navColorTransition)
 	hovered := r.Hovered()
 	switch {
 	case active:
@@ -435,7 +444,7 @@ func (a *App) usageSyncError(text string) string {
 // segment is one option of a recessed segmented control.
 func segment(c *ui.Context, label string, active bool, fontSize float32, padX, padY float32, activeFill, activeText ui.Color) ui.Element {
 	t := c.Theme()
-	b := ui.ButtonBase(c).Label(label).FontSize(fontSize).Padding(padY, padX).Radius(4).Border(0, ui.Color{}).Background(ui.Color{}).TextColor(t.TextMuted)
+	b := ui.ButtonBase(c).Label(label).FontSize(fontSize).Padding(padY, padX).Radius(4).Border(0, ui.Color{}).Background(ui.Color{}).TextColor(t.TextMuted).Transition(navColorTransition)
 	switch {
 	case active:
 		b.Background(activeFill).TextColor(activeText).FontWeight(600)
@@ -546,7 +555,7 @@ func (a *App) deviceScope(c *ui.Context) {
 	}
 	// A row, not a button: the name must shrink to its ellipsis inside the
 	// pill's maximum width while the icon and arrow keep their size.
-	pill := ui.Row(c).MaxWidth(260).Shrink(1).MinWidth(0).Gap(7).Padding(4, 10).Radius(6).AlignItems(ui.Center).Background(ui.Hex("#161b26")).Border(1, ui.Hex("#283347")).Label(a.t("Device scope", "设备范围")).Focusable()
+	pill := ui.Row(c).MaxWidth(260).Shrink(1).MinWidth(0).Gap(7).Padding(4, 10).Radius(6).AlignItems(ui.Center).Background(ui.Hex("#161b26")).Border(1, ui.Hex("#283347")).Label(a.t("Device scope", "设备范围")).Focusable().Transition(navColorTransition)
 	if pill.Hovered() || a.deviceMenu {
 		pill.Background(ui.Hex("#1c2333")).Border(1, ui.Hex("#3b82f6"))
 	}
@@ -576,7 +585,7 @@ func (a *App) deviceScope(c *ui.Context) {
 func (a *App) deviceItem(c *ui.Context, id, name string, color ui.Color) {
 	t := c.Theme()
 	selected := a.device == id
-	r := ui.Row(c.Key("device/"+id)).Height(28).Shrink(0).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center).Label(name).Focusable()
+	r := ui.Row(c.Key("device/"+id)).Height(28).Shrink(0).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center).Label(name).Focusable().Transition(navColorTransition)
 	switch {
 	case selected:
 		r.Background(t.Accent.Alpha(.12))
