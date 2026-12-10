@@ -271,12 +271,30 @@ func tencentCapturedAuth(doc object) object {
 		} {
 			mergeMissing(out, key, session[key])
 		}
+		normalizeTencentAuthAliases(out)
 		return out
 	}
 	if session != nil && (session["accessToken"] != nil || session["access_token"] != nil || session["refreshToken"] != nil || session["refresh_token"] != nil) {
-		return cloneObject(session)
+		out := cloneObject(session)
+		normalizeTencentAuthAliases(out)
+		return out
 	}
 	return object{}
+}
+
+// normalizeTencentAuthAliases folds snake-case copies into the camel-case
+// fields the desktop writer owns, then removes the aliases. Leaving both forms
+// in place would keep a pre-renewal token visible beside its replacement.
+func normalizeTencentAuthAliases(auth object) {
+	for camel, snake := range map[string]string{
+		"accessToken": "access_token", "refreshToken": "refresh_token", "tokenType": "token_type",
+		"expiresAt": "expires_at", "refreshExpiresAt": "refresh_expires_at",
+		"refreshExpiresIn": "refresh_expires_in", "lastRefreshTime": "last_refresh_time",
+	} {
+		mergeMissing(auth, camel, auth[snake])
+		delete(auth, snake)
+	}
+	delete(auth, "token")
 }
 
 func mergeMissing(dst object, key string, value any) {
@@ -348,6 +366,9 @@ func updateTencentSession(doc, _ object, international bool) object {
 	}
 	auth := tencentCapturedAuth(doc)
 	clearTencentAuthIdentity(auth)
+	if expires == nil || numberValue(expires) == 0 {
+		expires = auth["expiresAt"]
+	}
 	tokenType := firstString(auth, "tokenType", "token_type")
 	if tokenType == "" {
 		tokenType = str(doc["token_type"])

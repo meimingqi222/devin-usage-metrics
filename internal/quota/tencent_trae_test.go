@@ -378,6 +378,24 @@ func TestUpdateTencentSessionPreservesSelectedLoginMetadata(t *testing.T) {
 	}
 }
 
+func TestUpdateTencentSessionRemovesSnakeCaseTokenAliases(t *testing.T) {
+	doc := object{
+		"access_token": "renewed-access", "refresh_token": "renewed-refresh",
+		"session": object{"auth": object{
+			"access_token": "old-access", "refresh_token": "old-refresh", "expires_at": float64(123),
+		}},
+	}
+	session := updateTencentSession(doc, object{}, true)
+	auth := obj(session["auth"])
+	if auth["access_token"] != nil || auth["refresh_token"] != nil || auth["expires_at"] != nil {
+		t.Fatalf("snake aliases retained: %#v", auth)
+	}
+	canonical := canonicalTencentSession(session)
+	if canonical["access_token"] != "renewed-access" || canonical["refresh_token"] != "renewed-refresh" || int64(numberValue(canonical["expires_at"])) != 123000 {
+		t.Fatalf("canonical = %#v auth=%#v", canonical, auth)
+	}
+}
+
 func TestTencentSessionSwitchDoesNotRetainOutgoingPrivateAuthState(t *testing.T) {
 	doc := object{
 		"access_token": "target-access",
