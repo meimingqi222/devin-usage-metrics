@@ -498,7 +498,7 @@ func consistentRowNPXSpec(row Row) (npmSpec, bool) {
 			if err != nil || len(live) == 0 {
 				return npmSpec{}, false
 			}
-			places = live
+			places = append(places, live...)
 		}
 		for _, place := range places {
 			spec, ok := pinnedNPXSpec(place.MCP)

@@ -317,6 +317,15 @@ func TestConsistentRowNPXSpecChecksEveryWorkBuddyCopy(t *testing.T) {
 	if spec, ok := consistentRowNPXSpec(rows[0]); !ok || spec.Version != "1.2.3" {
 		t.Fatalf("consistent WorkBuddy copies rejected: %+v %v", spec, ok)
 	}
+	for _, root := range []string{root1, root2} {
+		text := `{"mcpServers":{"demo":{"command":"npx","args":["-y","replacement@1.2.3"]}}}`
+		if err := os.WriteFile(filepath.Join(root, "mcp.json"), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := consistentRowNPXSpec(rows[0]); ok {
+		t.Fatal("a live package replacement must not inherit the checked package's update")
+	}
 }
 
 func TestCheckSkillUpdatesSkipsDeletedSkillMD(t *testing.T) {
