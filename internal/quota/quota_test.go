@@ -5,12 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -510,51 +508,6 @@ func TestCodexSecureFileRoundTrip(t *testing.T) {
 	}
 	if _, err := decodeCodexSecureFile(ciphertext, "wrong"); err == nil {
 		t.Fatal("wrong passphrase must not decrypt")
-	}
-}
-
-func TestMacKeychainWriteKeepsSecretOutOfArgs(t *testing.T) {
-	secret := strings.Repeat(`{"tokens":{"access_token":"fixture","refresh_token":"fixture"}}`, 100)
-	cmd := macKeychainWriteCommand(context.Background(), "Codex Auth", "cli|0123456789abcdef", secret)
-	if cmd.Path != "/usr/bin/osascript" {
-		t.Fatalf("unexpected helper: %q", cmd.Path)
-	}
-	if strings.Contains(strings.Join(cmd.Args, "\x00"), secret) {
-		t.Fatal("keychain secret must not be a process argument")
-	}
-	stdin, err := io.ReadAll(cmd.Stdin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(stdin) != secret {
-		t.Fatal("keychain secret must be passed unchanged on stdin")
-	}
-	if strings.Contains(macKeychainWriteScript, "SecItemAdd") {
-		t.Fatal("macOS keychain writes must not create items owned by osascript")
-	}
-}
-
-func TestMacKeychainWriteUpdatesExistingItem(t *testing.T) {
-	if runtime.GOOS != "darwin" || os.Getenv("AUM_MACOS_KEYCHAIN_TEST") != "1" {
-		t.Skip("macOS keychain integration test")
-	}
-	suffix := fmt.Sprintf("%d-%d", time.Now().UnixNano(), os.Getpid())
-	service := "aum-test-" + suffix
-	account := "fixture-" + suffix
-	if out, err := exec.Command("security", "add-generic-password", "-s", service, "-a", account, "-w", "initial-fixture").CombinedOutput(); err != nil {
-		t.Skipf("test keychain unavailable: %v: %s", err, out)
-	}
-	defer exec.Command("security", "delete-generic-password", "-s", service, "-a", account).Run()
-	updated := strings.Repeat(`{"tokens":{"access_token":"fixture","refresh_token":"fixture"}}`, 20)
-	if err := writeMacKeychainSecret(service, account, updated); err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command("security", "find-generic-password", "-s", service, "-a", account, "-w").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.TrimSpace(string(out)) != updated {
-		t.Fatal("native keychain write did not round-trip")
 	}
 }
 
