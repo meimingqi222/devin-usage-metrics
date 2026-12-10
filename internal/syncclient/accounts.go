@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"sort"
 	"strings"
 	"sync"
@@ -257,6 +258,7 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 		return result, accounts.ErrDisabled
 	}
 	digest := hash([]byte(id))
+	legacyComplete := reflect.DeepEqual(legacy, merged)
 	uploads := []struct {
 		prefix string
 		raw    []byte
@@ -270,7 +272,16 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 	for _, upload := range uploads {
 		// v1 first: if the process dies between writes, legacy clients still carry
 		// the update and v2 clients merge the newer v1 object on the next read.
-		if err = t.put(ctx, upload.prefix+digest+".json", upload.raw, nil); err != nil {
+		writeErr := t.put(ctx, upload.prefix+digest+".json", upload.raw, nil)
+		if writeErr != nil && upload.prefix == accountV2Prefix && legacyComplete {
+			// A duplicate v2 object adds no account or tombstone when v1 already
+			// covers the merge. Do not let its storage/write failure block the
+			// original v1 sync protocol, especially for tenants near object quota.
+			syncdiag.Log(ctx, "account_sync_redundant_v2_write_failed", "error", syncdiag.ErrorCode(writeErr))
+			continue
+		}
+		if writeErr != nil {
+			err = writeErr
 			return
 		}
 	}

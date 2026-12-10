@@ -27,6 +27,7 @@ type accountServerFixture struct {
 	writes, deletes int
 	capable         bool
 	noV2            bool
+	failV2          bool
 }
 
 func (s *accountServerFixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +57,10 @@ func (s *accountServerFixture) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
 		name := strings.TrimPrefix(r.URL.Path, "/v1/objects/")
 		if r.Method == "PUT" {
+			if s.failV2 && strings.HasPrefix(name, accountV2Prefix) {
+				w.WriteHeader(http.StatusRequestEntityTooLarge)
+				return
+			}
 			s.objects[name], _ = io.ReadAll(r.Body)
 			s.writes++
 			w.WriteHeader(http.StatusNoContent)
@@ -634,5 +639,55 @@ func TestAccountSyncFallsBackToV1OnOlderServer(t *testing.T) {
 		if !providers["claude"] || providers["workbuddy"] {
 			t.Fatalf("fallback v1 providers: %+v", providers)
 		}
+	}
+}
+
+func TestAccountSyncAppliesLegacyMergeWhenRedundantV2WriteFails(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true, failV2: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "legacy-quota-device")
+	remote := accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: "claude", ModifiedAt: time.Now().UnixNano(), Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "remote-legacy@example.com", "accessToken": "private-remote-legacy-access", "refreshToken": "private-remote-legacy-refresh"}}}}}
+	raw, err := accounts.SealBackup(remote, accountTestPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.mu.Lock()
+	cloud.objects[accountV1Prefix+strings.Repeat("c", 64)+".json"] = raw
+	cloud.mu.Unlock()
+
+	result, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Added != 1 || len(store.List()) != 1 {
+		t.Fatalf("legacy merge was not applied: %+v", result)
+	}
+	ownNames, err := accountSnapshotNames()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if len(cloud.objects[ownNames[0]]) == 0 {
+		t.Fatal("legacy snapshot was not written")
+	}
+	if len(cloud.objects[ownNames[1]]) != 0 {
+		t.Fatal("failed redundant v2 snapshot unexpectedly exists")
+	}
+}
+
+func TestAccountSyncReportsV2WriteFailureWhenItCarriesNewProviders(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true, failV2: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "v2-quota-device")
+	if _, err := store.Add("workbuddy", map[string]any{"email": "v2-quota@example.com", "uid": "v2-quota-user", "access_token": "private-v2-quota-access", "refresh_token": "private-v2-quota-refresh"}, "file"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, "")
+	var status APIStatusError
+	if !errors.As(err, &status) || status.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("new-provider v2 write failure was hidden: %v", err)
 	}
 }
