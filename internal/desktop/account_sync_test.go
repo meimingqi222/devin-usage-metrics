@@ -79,7 +79,7 @@ func TestAccountSyncRemembersPasswordAndSurvivesTemporaryFailure(t *testing.T) {
 		defer mu.Unlock()
 		switch {
 		case r.URL.Path == "/v1/capabilities":
-			io.WriteString(w, `{"account_backups":1}`)
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1}`)
 		case r.URL.Path == "/v1/objects":
 			names := []string{}
 			for name := range objects {

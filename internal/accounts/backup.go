@@ -303,6 +303,35 @@ func Syncable(b Backup) Backup {
 	return out
 }
 
+// SyncableV1 is the legacy-provider view published for pre-v2 clients. Those
+// clients reject an entire backup when any entry or tombstone names a provider
+// they do not know, so the v1 object must omit the newer providers rather than
+// carrying them in a schema they cannot read.
+func SyncableV1(b Backup) Backup {
+	in := Syncable(b)
+	out := Backup{Version: in.Version, Entries: []BackupEntry{}, Deleted: map[string]int64{}}
+	for _, e := range in.Entries {
+		if syncV1Provider(e.Provider) {
+			out.Entries = append(out.Entries, e)
+		}
+	}
+	for key, at := range in.Deleted {
+		provider, _, ok := strings.Cut(key, "/")
+		if ok && syncV1Provider(provider) {
+			out.Deleted[key] = at
+		}
+	}
+	return out
+}
+
+func syncV1Provider(provider string) bool {
+	switch provider {
+	case "devin", "claude", "codex", "antigravity", "grok":
+		return true
+	}
+	return false
+}
+
 // implausibleIdentity reports a document whose identity field carries binary
 // noise: a wrong protobuf read once stamped UserStatus bytes into the email
 // slot. It cannot name an account, and syncing it spreads the noise to every

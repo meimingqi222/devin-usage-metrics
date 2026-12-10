@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -13,7 +14,12 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncdiag"
 )
 
-const accountPrefix = "accounts-v1-"
+const (
+	accountV1Prefix = "accounts-v1-"
+	accountV2Prefix = "accounts-v2-"
+)
+
+var accountPrefixes = []string{accountV1Prefix, accountV2Prefix}
 
 // Account sync failures a user can act on. The desktop UI matches these with
 // errors.Is; the message text is also the syncdiag error code, so do not reword.
@@ -102,9 +108,9 @@ func AccountSyncScope() (string, error) {
 type AccountSyncResult struct {
 	accounts.SyncResult
 	Devices int
-	// Unreadable counts remote snapshots that neither password could open:
-	// devices still sealed with a retired password (mid-rotation) or offline
-	// and out of date. They are skipped, never merged.
+	// Unreadable counts remote devices whose snapshots neither password could
+	// open: devices still sealed with a retired password (mid-rotation) or
+	// offline and out of date. They are skipped, never merged.
 	Unreadable int
 }
 
@@ -137,53 +143,72 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 		return result, err
 	}
 	// Old servers would garbage-collect independent account snapshots. Require
-	// an explicit retention capability before sending a single credential byte.
+	// explicit retention capabilities before sending a single credential byte;
+	// account_backups_v2 means accounts-v2 objects are protected and deletable.
 	raw, _, status, err := t.request(ctx, "GET", "/v1/capabilities", nil, nil)
 	if err != nil {
 		return result, err
 	}
 	var capabilities struct {
-		AccountBackups int `json:"account_backups"`
+		AccountBackups   int `json:"account_backups"`
+		AccountBackupsV2 int `json:"account_backups_v2"`
 	}
-	if status != 200 || json.Unmarshal(raw, &capabilities) != nil || capabilities.AccountBackups != 1 {
+	if status != 200 || json.Unmarshal(raw, &capabilities) != nil || capabilities.AccountBackups != 1 || capabilities.AccountBackupsV2 != 1 {
 		return result, ErrServerTooOld
 	}
-	files, err := t.list(ctx, accountPrefix)
+	files, err := t.list(ctx, accountPrefixes...)
 	if err != nil {
 		return result, err
 	}
-	if len(files) > 64 {
+	devices, err := groupAccountObjects(files)
+	if err != nil {
+		return result, err
+	}
+	if len(devices) > 64 {
 		return result, ErrTooManyDevices
 	}
 	merged := accounts.Backup{Version: 1}
 	unreadable := 0
-	for _, name := range files {
-		if !validAccountObject(name) {
-			return result, errors.New("invalid account backup object name")
+	readable := 0
+	digests := make([]string, 0, len(devices))
+	for digest := range devices {
+		digests = append(digests, digest)
+	}
+	sort.Strings(digests)
+	for _, digest := range digests {
+		deviceReadable := false
+		names := append([]string(nil), devices[digest]...)
+		sort.Strings(names)
+		for _, name := range names {
+			raw, err := t.get(ctx, name, accounts.MaxSyncObjectBytes)
+			if err != nil {
+				return result, err
+			}
+			b, err := accounts.OpenBackup(raw, password)
+			if err != nil && prevPassword != "" && prevPassword != password {
+				b, err = accounts.OpenBackup(raw, prevPassword)
+			}
+			if err != nil {
+				continue
+			}
+			deviceReadable = true
+			merged = accounts.MergeSync(merged, accounts.Syncable(b))
+			if len(merged.Entries) > accounts.MaxBackupAccounts {
+				return result, ErrTooManyRemote
+			}
 		}
-		raw, err := t.get(ctx, name, accounts.MaxSyncObjectBytes)
-		if err != nil {
-			return result, err
-		}
-		b, err := accounts.OpenBackup(raw, password)
-		if err != nil && prevPassword != "" && prevPassword != password {
-			b, err = accounts.OpenBackup(raw, prevPassword)
-		}
-		if err != nil {
-			// A snapshot sealed with a password this device does not hold — a
-			// device that has not received a rotation yet, or a damaged copy
-			// — must not abort the cycle, or no device could ever change the
-			// password. Skip it and report the count; the guard below still
-			// rejects an outright wrong password before publishing anything.
+		if deviceReadable {
+			readable++
+		} else {
+			// A device whose snapshots are all sealed with a password this device
+			// does not hold — one that has not received a rotation yet, or a
+			// damaged copy — must not abort the cycle, or no device could ever
+			// change the password. Skip it and report the count; the guard below
+			// still rejects an outright wrong password before publishing anything.
 			unreadable++
-			continue
-		}
-		merged = accounts.MergeSync(merged, accounts.Syncable(b))
-		if len(merged.Entries) > accounts.MaxBackupAccounts {
-			return result, ErrTooManyRemote
 		}
 	}
-	if len(files) > 0 && unreadable == len(files) {
+	if len(devices) > 0 && readable == 0 {
 		// Nothing unlocked, including our own previous snapshot: the entered
 		// password is simply wrong. Never publish or import in that case.
 		return result, accounts.ErrBackupPassword
@@ -197,18 +222,22 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 	if err != nil {
 		return result, err
 	}
-	merged = accounts.MergeSync(merged, accounts.Syncable(local))
-	raw, err = accounts.SealBackup(merged, password)
+	merged = accounts.Syncable(accounts.MergeSync(merged, accounts.Syncable(local)))
+	legacy := accounts.SyncableV1(merged)
+	rawV1, err := accounts.SealBackup(legacy, password)
 	if err != nil {
 		return result, err
 	}
-	if len(raw) > accounts.MaxSyncObjectBytes {
+	rawV2, err := accounts.SealBackup(merged, password)
+	if err != nil {
+		return result, err
+	}
+	if len(rawV1) > accounts.MaxSyncObjectBytes || len(rawV2) > accounts.MaxSyncObjectBytes {
 		return result, errors.New("encrypted account backup exceeds sync size limit")
 	}
 	if err = ctx.Err(); err != nil {
 		return
 	}
-	name := accountPrefix + hash([]byte(id)) + ".json"
 	consent = ReadAccountSyncConfig()
 	current, currentErr := AccountSyncScope()
 	if !consent.Enabled || consent.Scope != scope || currentErr != nil || current != scope {
@@ -217,8 +246,16 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 	if !store.Enabled() {
 		return result, accounts.ErrDisabled
 	}
-	if err = t.put(ctx, name, raw, nil); err != nil {
-		return
+	digest := hash([]byte(id))
+	for _, upload := range []struct {
+		prefix string
+		raw    []byte
+	}{{accountV1Prefix, rawV1}, {accountV2Prefix, rawV2}} {
+		// v1 first: if the process dies between writes, legacy clients still carry
+		// the update and v2 clients merge the newer v1 object on the next read.
+		if err = t.put(ctx, upload.prefix+digest+".json", upload.raw, nil); err != nil {
+			return
+		}
 	}
 	if err = ctx.Err(); err != nil {
 		return
@@ -230,27 +267,50 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 		return result, ErrSyncAborted
 	}
 	result.SyncResult, err = store.ApplySync(merged)
-	result.Devices = len(files)
+	result.Devices = len(devices)
 	syncdiag.Log(ctx, "account_sync_result", "added", result.Added, "updated", result.Updated, "removed", result.Removed, "protected", result.Protected, "devices", result.Devices, "unreadable", result.Unreadable, "error", syncdiag.ErrorCode(err))
 	return
 }
 
-func validAccountObject(name string) bool {
-	digest := strings.TrimSuffix(strings.TrimPrefix(name, accountPrefix), ".json")
-	return name == accountPrefix+digest+".json" && validHash(digest)
+func accountObjectDigest(name string) (string, bool) {
+	for _, prefix := range accountPrefixes {
+		digest := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
+		if name == prefix+digest+".json" && validHash(digest) {
+			return digest, true
+		}
+	}
+	return "", false
 }
 
-func accountSnapshotName() (string, error) {
+func validAccountObject(name string) bool {
+	_, ok := accountObjectDigest(name)
+	return ok
+}
+
+func groupAccountObjects(files []string) (map[string][]string, error) {
+	devices := map[string][]string{}
+	for _, name := range files {
+		digest, ok := accountObjectDigest(name)
+		if !ok {
+			return nil, errors.New("invalid account backup object name")
+		}
+		devices[digest] = append(devices[digest], name)
+	}
+	return devices, nil
+}
+
+func accountSnapshotNames() ([]string, error) {
 	id, err := device()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return accountPrefix + hash([]byte(id)) + ".json", nil
+	digest := hash([]byte(id))
+	return []string{accountV1Prefix + digest + ".json", accountV2Prefix + digest + ".json"}, nil
 }
 
 // DeleteAccountSnapshot removes one encrypted account object in this GitHub
-// tenant. Only accounts-v1-* names are accepted; usage objects cannot be deleted
-// through this path even if the server were to allow it.
+// tenant. Only accounts-v1/v2 object names are accepted; usage objects cannot be
+// deleted through this path even if the server were to allow it.
 func DeleteAccountSnapshot(ctx context.Context, name string) error {
 	if !validAccountObject(name) {
 		return errors.New("invalid account backup object name")
@@ -265,11 +325,16 @@ func DeleteAccountSnapshot(ctx context.Context, name string) error {
 // DeleteOwnAccountSnapshot removes this device's snapshot. Turning account sync
 // off calls it so a reinstall does not keep occupying a device slot.
 func DeleteOwnAccountSnapshot(ctx context.Context) error {
-	name, err := accountSnapshotName()
+	names, err := accountSnapshotNames()
 	if err != nil {
 		return err
 	}
-	return DeleteAccountSnapshot(ctx, name)
+	for _, name := range names {
+		if err := DeleteAccountSnapshot(ctx, name); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // DeleteOwnAccountSnapshotIfDisabled is the disable-sync path. A late worker
@@ -288,7 +353,7 @@ func DropUnreadableAccountSnapshots(ctx context.Context, password, prevPassword 
 	if err != nil {
 		return 0, err
 	}
-	files, err := t.list(ctx, accountPrefix)
+	files, err := t.list(ctx, accountPrefixes...)
 	if err != nil {
 		return 0, err
 	}
@@ -327,23 +392,25 @@ func DropUnreadableAccountSnapshots(ctx context.Context, password, prevPassword 
 // DropForeignAccountSnapshots deletes every account snapshot except this device's.
 // Live devices re-upload on their next sync; it is the way to free the 64-device cap.
 func DropForeignAccountSnapshots(ctx context.Context) (dropped int, err error) {
-	own, err := accountSnapshotName()
+	ownNames, err := accountSnapshotNames()
 	if err != nil {
 		return 0, err
 	}
+	own, _ := accountObjectDigest(ownNames[0])
 	t, err := accountTransport()
 	if err != nil {
 		return 0, err
 	}
-	files, err := t.list(ctx, accountPrefix)
+	files, err := t.list(ctx, accountPrefixes...)
 	if err != nil {
 		return 0, err
 	}
 	for _, name := range files {
-		if !validAccountObject(name) {
+		digest, ok := accountObjectDigest(name)
+		if !ok {
 			return dropped, errors.New("invalid account backup object name")
 		}
-		if name == own {
+		if digest == own {
 			continue
 		}
 		if err := t.delete(ctx, name); err != nil {

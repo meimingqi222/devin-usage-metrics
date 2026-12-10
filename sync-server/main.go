@@ -243,7 +243,7 @@ func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.tenant(w, r); !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"account_backups": 1})
+	writeJSON(w, http.StatusOK, map[string]int{"account_backups": 1, "account_backups_v2": 1})
 }
 
 type githubDeviceCode struct {
@@ -864,16 +864,23 @@ func (s *server) gcTenant(tenant string, now time.Time) (int, error) {
 }
 
 func accountBackupObject(name string) bool {
-	digest := strings.TrimSuffix(strings.TrimPrefix(name, "accounts-v1-"), ".json")
-	if name != "accounts-v1-"+digest+".json" || len(digest) != 64 {
-		return false
-	}
-	for _, c := range digest {
-		if !strings.ContainsRune("0123456789abcdef", c) {
-			return false
+	for _, prefix := range []string{"accounts-v1-", "accounts-v2-"} {
+		digest := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
+		if name != prefix+digest+".json" || len(digest) != 64 {
+			continue
+		}
+		valid := true
+		for _, c := range digest {
+			if !strings.ContainsRune("0123456789abcdef", c) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 func v2MigrationReady(dir string, entries []os.DirEntry, now time.Time) bool {

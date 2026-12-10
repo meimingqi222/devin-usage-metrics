@@ -149,7 +149,7 @@ func (a *App) dropForeignAccountSnapshots() {
 				return
 			}
 			if dropped > 0 {
-				a.accountSync.message = fmt.Sprintf(a.t("Removed %d other device snapshot(s).", "已移除 %d 台其他设备的快照。"), dropped)
+				a.accountSync.message = fmt.Sprintf(a.t("Removed %d other device snapshot(s).", "已移除 %d 个其他设备的快照。"), dropped)
 				a.accountSync.failed = false
 			}
 			a.syncAccounts()
