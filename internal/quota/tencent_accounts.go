@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -119,6 +120,27 @@ func tencentUIDFromToken(raw string) string {
 	return ""
 }
 
+// tencentUIDFromJWT reads the JWT subject used by current WorkBuddy access
+// tokens. It extracts only the account id; the token itself is never exposed.
+func tencentUIDFromJWT(token string) string {
+	parts := strings.Split(token, ".")
+	if len(parts) < 2 {
+		return ""
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		payload, err = base64.StdEncoding.DecodeString(parts[1])
+		if err != nil {
+			return ""
+		}
+	}
+	var body object
+	if json.Unmarshal(payload, &body) != nil {
+		return ""
+	}
+	return strings.TrimSpace(str(body["sub"]))
+}
+
 func canonicalTencentSession(session object) object {
 	auth := obj(session["auth"])
 	account := obj(session["account"])
@@ -133,6 +155,9 @@ func canonicalTencentSession(session object) object {
 	prefixed := firstString(session, "accessToken")
 	if tokenUID := tencentUIDFromToken(prefixed); uid == "" {
 		uid = tokenUID
+	}
+	if uid == "" {
+		uid = tencentUIDFromJWT(normalizeTencentToken(prefixed))
 	}
 	access = normalizeTencentToken(access)
 	refresh := firstString(session, "refreshToken", "refresh_token")
@@ -204,7 +229,11 @@ func parseTencentSessionText(raw string) (object, error) {
 		if token == "" {
 			return nil, errors.New("invalid account session")
 		}
-		return object{"access_token": token, "uid": tencentUIDFromToken(raw), "session": object{}}, nil
+		uid := tencentUIDFromToken(raw)
+		if uid == "" {
+			uid = tencentUIDFromJWT(token)
+		}
+		return object{"access_token": token, "uid": uid, "session": object{}}, nil
 	}
 	doc := canonicalTencentSession(session)
 	if str(doc["access_token"]) == "" {

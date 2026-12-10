@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,14 @@ import (
 	"testing"
 	"time"
 )
+
+func TestCanonicalTencentSessionExtractsJWTSubjectUID(t *testing.T) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(`{"sub":"uid-jwt"}`))
+	doc := canonicalTencentSession(object{"accessToken": "header." + payload + ".sig"})
+	if str(doc["uid"]) != "uid-jwt" {
+		t.Fatalf("uid = %q", str(doc["uid"]))
+	}
+}
 
 func TestTencentPostUsageUsesV2BillingRoute(t *testing.T) {
 	var gotPath, gotBody string
