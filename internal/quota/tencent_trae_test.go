@@ -255,6 +255,33 @@ func TestParseTraeQuotaUsesCNCreditsModel(t *testing.T) {
 	}
 }
 
+func TestUpdateTraeAuthDoesNotInheritOutgoingProfileAliases(t *testing.T) {
+	doc := object{
+		"access_token": "new-access",
+		"auth_raw": object{"account": object{
+			"username": "target", "email": "target@example.com",
+			"avatar_url": "target.png", "storeCountryCode": "US", "storeCountrySrc": "target-src",
+		}},
+	}
+	existing := object{
+		"AvatarUrl": "outgoing.png", "StoreCountry": "outgoing-country", "StoreCountrySrc": "outgoing-src",
+		"account": object{"avatar_url": "outgoing.png", "storeCountryCode": "outgoing-country", "storeCountrySrc": "outgoing-src"},
+	}
+	updated := updateTraeAuth(doc, existing, "trae")
+	account := obj(updated["account"])
+	if str(account["avatar_url"]) != "target.png" || str(account["storeCountryCode"]) != "US" || str(account["storeCountrySrc"]) != "target-src" {
+		t.Fatalf("account = %#v", account)
+	}
+}
+
+func TestUpdateTraeAuthReadsLegacyRegionMirrors(t *testing.T) {
+	doc := object{"access_token": "new-access", "auth_raw": object{"region": "SG"}}
+	updated := updateTraeAuth(doc, object{}, "trae")
+	if str(obj(updated["account"])["storeRegion"]) != "SG" || str(updated["region"]) != "SG" {
+		t.Fatalf("region = %#v store=%#v", updated["region"], obj(updated["account"])["storeRegion"])
+	}
+}
+
 func TestTraeCNPayPathsPreferV2(t *testing.T) {
 	pay, usage := traePayPaths("traecn")
 	if pay[0] != traeCNPayStatusPath || usage[0] != traeCNEntUsagePath {

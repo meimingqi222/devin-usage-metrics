@@ -476,15 +476,25 @@ func updateTraeAuth(doc, existing object, provider string) object {
 		{"storeCountryCode", [][]string{{"StoreCountry"}, {"storeCountry"}, {"account", "storeCountryCode"}}},
 		{"storeCountrySrc", [][]string{{"StoreCountrySrc"}, {"storeCountrySrc"}, {"account", "storeCountrySrc"}}},
 	} {
-		value := pickString(auth, item.path...)
+		// Resolve profile data only from the selected sign-in (and its
+		// server capture). Never use the merged live object here: its missing
+		// fields describe the outgoing account, not the target.
+		value := pickString(incoming, item.path...)
 		if value == "" {
-			value = str(account[item.key])
+			value = pickString(obj(doc["server_raw"]), item.path...)
 		}
 		account[item.key] = value
 	}
-	region := pickString(auth,
-		[]string{"account", "storeRegion"}, []string{"storeRegion"}, []string{"loginRegion"},
-		[]string{"callbackQuery", "userRegion"}, []string{"userRegion"}, []string{"AIRegion"})
+	region := ""
+	for _, source := range []object{incoming, obj(doc["server_raw"])} {
+		region = pickString(source,
+			[]string{"account", "storeRegion"}, []string{"storeRegion"}, []string{"loginRegion"},
+			[]string{"callbackQuery", "userRegion"}, []string{"userRegion"}, []string{"userRegion", "region"}, []string{"userRegion", "_aiRegion"},
+			[]string{"AIRegion"}, []string{"region"}, []string{"aiRegion"})
+		if region != "" {
+			break
+		}
+	}
 	if region == "" {
 		region = "UNKNOWN"
 	} else {
