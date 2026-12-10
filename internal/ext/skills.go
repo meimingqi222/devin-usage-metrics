@@ -34,6 +34,7 @@ type SkillRow struct {
 	Description string
 	Places      []SkillPlace
 	ByAgent     map[model.Agent]SkillPlace
+	Update      UpdateInfo
 }
 
 func InventorySkills() ([]SkillRow, error) {

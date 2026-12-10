@@ -472,3 +472,43 @@ func TestExtEnglishRenderNoFormattingErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestExtUpdateAffordancesOnlyForSupportedRows(t *testing.T) {
+	a := fixture(t)
+	a.screen = "ext"
+	a.extUI.loaded = true
+	a.extUI.tab = "mcp"
+	a.installed = map[model.Agent]bool{model.Claude: true}
+	mcp := ext.MCP{Name: "demo", Command: "npx", Args: []string{"-y", "pkg@1.2.3"}}
+	place := placementForTest(model.Claude, mcp)
+	a.extUI.mcpRows = []ext.Row{
+		{Name: "demo", Summary: "npx -y pkg@1.2.3", ByAgent: map[model.Agent]ext.Placement{model.Claude: place}, Update: ext.UpdateInfo{Supported: true, Checked: true, Available: true, Current: "1.2.3", Latest: "1.3.0"}},
+		{Name: "current", Summary: "npx -y pkg@1.3.0", ByAgent: map[model.Agent]ext.Placement{model.Claude: place}, Update: ext.UpdateInfo{Supported: true, Checked: true, Current: "1.3.0", Latest: "1.3.0"}},
+		{Name: "floating", Summary: "npx -y pkg", ByAgent: map[model.Agent]ext.Placement{model.Claude: place}},
+	}
+	tt := ui.NewTester(a.View, 1240, 780)
+	texts := tt.Texts()
+	if !tt.HasText("Update to 1.3.0") {
+		t.Fatalf("available MCP update missing: %q", texts)
+	}
+	latestCount := 0
+	for _, text := range texts {
+		if text == "Latest" {
+			latestCount++
+		}
+	}
+	if latestCount != 1 {
+		t.Fatalf("unsupported rows must not show update state: %q", texts)
+	}
+
+	a.extUI.tab = "skills"
+	a.extUI.skillRows = []ext.SkillRow{{Name: "foo", ByAgent: map[model.Agent]ext.SkillPlace{}, Update: ext.UpdateInfo{Supported: true, Checked: true, Available: true, Current: "aaaaaaaaaaaa", Latest: "bbbbbbbbbbbb"}}}
+	tt.Frame()
+	if !tt.HasText("Update") {
+		t.Fatalf("available skill update missing: %q", tt.Texts())
+	}
+}
+
+func placementForTest(agent model.Agent, mcp ext.MCP) ext.Placement {
+	return ext.Placement{Agent: agent, MCP: mcp}
+}
