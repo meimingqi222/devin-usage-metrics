@@ -1154,6 +1154,67 @@ func TestRepairKeepsTheFileOfADuplicatedID(t *testing.T) {
 	}
 }
 
+func workBuddyAuthRelPath() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Library/Application Support/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info"
+	case "windows":
+		return "AppData/Local/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info"
+	default:
+		return ".local/share/CodeBuddyExtension/Data/Public/auth/workbuddy-desktop.info"
+	}
+}
+
+func traeStorageRelPath() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "Library/Application Support/Trae/User/globalStorage/storage.json"
+	case "windows":
+		return "appdata/Trae/User/globalStorage/storage.json"
+	default:
+		return ".config/Trae/User/globalStorage/storage.json"
+	}
+}
+
+func traeStorageDoc(uid, nickname string) string {
+	auth, _ := json.Marshal(map[string]any{
+		"accessToken":  "a1",
+		"refreshToken": "r1",
+		"userId":       uid,
+		"account":      map[string]any{"username": nickname},
+	})
+	b, _ := json.Marshal(map[string]any{"iCubeAuthInfo://icube.cloudide": string(auth)})
+	return string(b)
+}
+
+func TestNicknameLabelsCapturedAccounts(t *testing.T) {
+	h := fixture(t)
+	// Tencent-family and Trae documents can name the account only by a
+	// nickname; without it the profile label falls back to the raw uid.
+	write(t, h, workBuddyAuthRelPath(), `{"accessToken":"a1","refreshToken":"r1","uid":"u-wb","nickname":"wb-nick"}`)
+	write(t, h, traeStorageRelPath(), traeStorageDoc("0000000000000001", "trae-nick"))
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	profiles, err := s.Reconcile(quota.Discover(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels := map[string]Profile{}
+	for _, p := range profiles {
+		labels[p.Provider] = p
+	}
+	wb, ok := labels["workbuddy"]
+	if !ok || wb.Label != "wb-nick" || wb.StableID != "u-wb" {
+		t.Fatalf("workbuddy profile: %+v of %+v", wb, profiles)
+	}
+	trae, ok := labels["trae"]
+	if !ok || trae.Label != "trae-nick" || trae.StableID != "0000000000000001" {
+		t.Fatalf("trae profile: %+v of %+v", trae, profiles)
+	}
+}
+
 func TestRepairFoldsIdentityPrecisionDuplicates(t *testing.T) {
 	fixture(t)
 	s := Open()

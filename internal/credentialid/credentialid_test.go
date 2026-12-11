@@ -45,6 +45,63 @@ func TestAntigravityNestedToken(t *testing.T) {
 	}
 }
 
+func TestNicknameLabelsAccount(t *testing.T) {
+	cases := []struct {
+		name       string
+		provider   string
+		doc        map[string]any
+		wantStable string
+		wantLabel  string
+	}{
+		{
+			name:       "workbuddy nickname",
+			provider:   "workbuddy",
+			doc:        map[string]any{"uid": "c1de41bc-22d6-4f00-9a00-000000000000", "nickname": "test-nick"},
+			wantStable: "c1de41bc-22d6-4f00-9a00-000000000000",
+			wantLabel:  "test-nick",
+		},
+		{
+			name:       "codebuddy nickname",
+			provider:   "codebuddy",
+			doc:        map[string]any{"uid": "u-1", "nickname": "buddy"},
+			wantStable: "u-1",
+			wantLabel:  "buddy",
+		},
+		{
+			name:       "trae nickname",
+			provider:   "trae",
+			doc:        map[string]any{"user_id": "0000000000000001", "nickname": "用户123"},
+			wantStable: "0000000000000001",
+			wantLabel:  "用户123",
+		},
+		{
+			name:       "email wins over nickname",
+			provider:   "workbuddy",
+			doc:        map[string]any{"uid": "u-1", "nickname": "buddy", "email": "a@example.com"},
+			wantStable: "a@example.com|u-1",
+			wantLabel:  "a@example.com",
+		},
+		{
+			name:       "no nickname falls back to stable",
+			provider:   "traecn",
+			doc:        map[string]any{"user_id": "0000000000000001"},
+			wantStable: "0000000000000001",
+			wantLabel:  "0000000000000001",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id := Of(tc.provider, tc.doc)
+			if id.Stable != tc.wantStable {
+				t.Fatalf("stable: got %q want %q", id.Stable, tc.wantStable)
+			}
+			if got := Label(tc.provider, id); got != tc.wantLabel {
+				t.Fatalf("label: got %q want %q", got, tc.wantLabel)
+			}
+		})
+	}
+}
+
 func TestAntigravityKeychainWrapperUsesTopLevelIDToken(t *testing.T) {
 	doc := map[string]any{
 		"token":       map[string]any{"access_token": "a", "refresh_token": "r"},

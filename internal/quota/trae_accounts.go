@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/meimingqi222/devin-usage-metrics/internal/credentialid"
 )
 
 const (
@@ -671,4 +673,104 @@ func writeTraeAccount(provider, path string, doc object) error {
 		return err
 	}
 	return atomicWriteBytes(path, data, ".trae-*")
+}
+
+// TraeStoragePath returns Trae's global storage.json path for the provider.
+func TraeStoragePath(provider string) string { return traeStoragePath(provider) }
+
+// TraeDataDir returns Trae's per-user data directory for the provider.
+func TraeDataDir(provider string) string {
+	name := "Trae"
+	if provider == "traecn" {
+		name = "Trae CN"
+	}
+	return electronAppDataDir(name)
+}
+
+// TraeLoginResult carries the identity and raw captures an in-app Trae
+// OAuth sign-in produced, for TraeLoginDocument.
+type TraeLoginResult struct {
+	AccessToken      string
+	RefreshToken     string
+	TokenType        string
+	ExpiresAt        int64
+	Email            string
+	UserID           string
+	Nickname         string
+	LoginHost        string
+	LoginRegion      string
+	LoginTraceID     string
+	PlatformID       string
+	PlatformName     string
+	AuthClientID     string
+	AuthDomain       string
+	CallbackQuery    map[string]any
+	ExchangeResponse map[string]any
+	APIHost          string
+	DeviceInfo       map[string]any
+	DeviceKeyPair    map[string]any
+	UserTag          string
+}
+
+// TraeLoginDocument assembles the credential document an in-app Trae OAuth
+// sign-in produces, in the same shape readTraeAccount returns, so
+// writeTraeAccount and the identity code work unchanged.
+func TraeLoginDocument(provider string, in TraeLoginResult) map[string]any {
+	auth := object{
+		"accessToken":      in.AccessToken,
+		"loginHost":        in.LoginHost,
+		"loginRegion":      in.LoginRegion,
+		"loginTraceID":     in.LoginTraceID,
+		"platformId":       in.PlatformID,
+		"platformName":     in.PlatformName,
+		"authClientId":     in.AuthClientID,
+		"authDomain":       in.AuthDomain,
+		"callbackQuery":    cloneObject(in.CallbackQuery),
+		"exchangeResponse": cloneObject(in.ExchangeResponse),
+	}
+	if in.RefreshToken != "" {
+		auth["refreshToken"] = in.RefreshToken
+	}
+	if in.UserID != "" {
+		auth["userId"] = in.UserID
+	}
+	if in.Nickname != "" {
+		auth["account"] = object{"username": in.Nickname}
+	}
+	if in.APIHost != "" {
+		auth["apiHost"] = in.APIHost
+	}
+	if len(in.DeviceInfo) > 0 {
+		auth["deviceInfo"] = in.DeviceInfo
+	}
+	if len(in.DeviceKeyPair) > 0 {
+		auth["deviceKeyPair"] = in.DeviceKeyPair
+	}
+	if in.UserTag != "" {
+		auth["userTag"] = in.UserTag
+	}
+	// A masked or placeholder address is not an account name.
+	email := credentialid.PlausibleEmail(in.Email)
+	if strings.Contains(email, "*") {
+		email = ""
+	}
+	server := object{
+		"loginHost":    in.LoginHost,
+		"loginRegion":  in.LoginRegion,
+		"loginTraceID": in.LoginTraceID,
+		"platform": object{
+			"platformId":   in.PlatformID,
+			"platformName": in.PlatformName,
+			"authClientId": in.AuthClientID,
+			"authDomain":   in.AuthDomain,
+		},
+	}
+	return object{
+		"access_token": in.AccessToken, "refresh_token": in.RefreshToken,
+		"token_type": in.TokenType, "expires_at": normalizeUnixSeconds(in.ExpiresAt),
+		"email": email, "user_id": in.UserID, "nickname": in.Nickname,
+		"plan_type": "", "plan_reset_at": int64(0),
+		"auth_raw": auth, "entitlement_raw": object{}, "server_raw": server,
+		"usertag_raw": in.UserTag, "provider_id": traeDefaultProviderID,
+	}
 }

@@ -52,6 +52,7 @@ type accountUIState struct {
 	loginProvider   string
 	loginStatus     string
 	loginURL        string
+	loginErr        string
 	loginCancel     context.CancelFunc
 	// Devin uses the official authorization-code page rather than an agent
 	// CLI login. Token/JSON import also accepts cockpit-tools exports.
@@ -171,6 +172,7 @@ func (a *App) openAddAccount(provider string) {
 		return
 	}
 	a.accountUI.add = provider
+	a.accountUI.loginErr = ""
 	if provider == "devin" {
 		a.accountUI.devinMode = "oauth"
 		a.accountUI.devinURL = accounts.DevinSignInURL()
@@ -545,9 +547,22 @@ func shortAge(d time.Duration) string {
 	}
 }
 
+// accountLoginSupported reports whether the add dialog can sign in for the
+// provider here. Devin takes its own form; the rest sign in through the
+// agent CLI, Google, or the Tencent plugin flow.
+func accountLoginSupported(provider string) bool {
+	switch provider {
+	case "claude", "codex", "grok", "antigravity":
+		return true
+	default:
+		return accounts.TencentLoginSupported(provider) || accounts.TraeLoginSupported(provider)
+	}
+}
+
 // startAccountLogin adds an account without touching the live sign-in.
 // Claude and Codex run their own browser login in an isolated config
-// directory; Antigravity uses Google OAuth in this process.
+// directory; Antigravity uses Google OAuth and the Tencent providers the
+// plugin OAuth flow in this process.
 func (a *App) startAccountLogin(provider string) {
 	if a.accountUI.loginProvider != "" {
 		return
@@ -560,7 +575,7 @@ func (a *App) startAccountLogin(provider string) {
 	ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "operation", "account_login", "provider", provider)
 	a.accountUI.loginProvider = provider
 	a.accountUI.loginStatus = a.t("Waiting for the browser sign-in…", "正在等待浏览器登录…")
-	a.accountUI.loginURL = ""
+	a.accountUI.loginURL, a.accountUI.loginErr = "", ""
 	a.accountUI.loginCancel = cancel
 	go func() {
 		defer cancel()
@@ -568,22 +583,28 @@ func (a *App) startAccountLogin(provider string) {
 		var doc map[string]any
 		var kind string
 		var err error
-		if provider == "antigravity" {
-			doc, kind, err = accounts.AntigravityLogin(ctx, func(raw string) {
-				a.post(func() {
-					a.accountUI.loginURL = raw
-					if a.openURL != nil {
-						a.openURL(raw)
-					}
-				})
-			}, func() {
+		openLoginURL := func(raw string) {
+			a.post(func() {
+				a.accountUI.loginURL = raw
+				if a.openURL != nil {
+					a.openURL(raw)
+				}
+			})
+		}
+		switch {
+		case provider == "antigravity":
+			doc, kind, err = accounts.AntigravityLogin(ctx, openLoginURL, func() {
 				a.post(func() {
 					if ctx.Err() == nil {
 						a.accountUI.loginStatus = a.t("Google authorized. Exchanging credentials…", "Google 已授权，正在换取登录凭证…")
 					}
 				})
 			})
-		} else {
+		case accounts.TencentLoginSupported(provider):
+			doc, kind, err = accounts.TencentLogin(ctx, provider, openLoginURL)
+		case accounts.TraeLoginSupported(provider):
+			doc, kind, err = accounts.TraeLogin(ctx, provider, openLoginURL)
+		default:
 			doc, kind, err = accounts.CLILogin(ctx, provider)
 		}
 		if err == nil {
@@ -598,15 +619,17 @@ func (a *App) startAccountLogin(provider string) {
 			a.accountUI.loginProvider, a.accountUI.loginStatus, a.accountUI.loginURL = "", "", ""
 			a.accountUI.loginCancel = nil
 			if err != nil {
-				if errors.Is(err, context.Canceled) {
-					a.message = a.t("Sign-in canceled.", "已取消登录。")
-				} else if errors.Is(err, context.DeadlineExceeded) {
-					a.message = a.t("Sign-in timed out.", "登录超时。")
+				// The dialog renders the failure; the page banner behind the
+				// modal would hide it.
+				switch {
+				case errors.Is(err, context.Canceled):
+				case errors.Is(err, context.DeadlineExceeded):
+					a.accountUI.loginErr = a.t("Sign-in timed out. Try again.", "登录超时，请重试。")
 					if provider == "antigravity" {
-						a.message = a.t("Google sign-in timed out. Check the connection to oauth2.googleapis.com and try again.", "Google 登录超时，请检查到 oauth2.googleapis.com 的网络连接后重试。")
+						a.accountUI.loginErr = a.t("Google sign-in timed out. Check the connection to oauth2.googleapis.com and try again.", "Google 登录超时，请检查到 oauth2.googleapis.com 的网络连接后重试。")
 					}
-				} else {
-					a.message = err.Error()
+				default:
+					a.accountUI.loginErr = err.Error()
 				}
 				return
 			}
@@ -1061,7 +1084,7 @@ func (a *App) addAccountDialog(c *ui.Context) {
 				if isLoggingIn {
 					a.cancelAccountLogin()
 				}
-				a.accountUI.add = ""
+				a.accountUI.add, a.accountUI.loginErr = "", ""
 			}
 		})
 
@@ -1078,6 +1101,10 @@ func (a *App) addAccountDialog(c *ui.Context) {
 				text = a.t(
 					"Opens Google sign-in in your system browser. Google refresh tokens don't rotate, so the saved copy stays valid. You can switch to this account anytime.",
 					"将在系统默认浏览器中打开 Google 账户授权页。授权完成后副本将自动保存在本机，可在卡片顶部随时切换预览或激活。")
+			case "workbuddy", "codebuddy", "codebuddycn", "trae", "traecn":
+				text = fmt.Sprintf(a.t(
+					"Opens the %s sign-in page in your system browser. When sign-in finishes the account copy is stored on this device; your current sign-in stays unchanged.",
+					"将在系统浏览器中打开 %s 登录页，登录完成后账号副本保存在本机，当前登录保持不变。"), providerTitle(provider))
 			default:
 				text = a.t(
 					"Signs in through the agent's own browser flow, in a separate config folder. Your current sign-in stays as it is.",
@@ -1114,7 +1141,8 @@ func (a *App) addAccountDialog(c *ui.Context) {
 				if provider == "antigravity" {
 					label = a.t("Sign in with Google", "使用 Google 登录")
 				}
-				btn := ui.ButtonBase(c.Key("btn/start-login/" + provider)).FillWidth().Height(34).Radius(5).Background(t.Accent).TextColor(t.AccentText).Label(label)
+				supported := accountLoginSupported(provider)
+				btn := ui.ButtonBase(c.Key("btn/start-login/" + provider)).FillWidth().Height(34).Radius(5).Background(t.Accent).TextColor(t.AccentText).Label(label).Disabled(!supported)
 				if btn.Hovered() {
 					btn.Background(t.Accent.Alpha(.85))
 				}
@@ -1123,11 +1151,19 @@ func (a *App) addAccountDialog(c *ui.Context) {
 						ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(t.AccentText)
 					})
 				})
-				if btn.Clicked() {
+				if supported && btn.Clicked() {
 					a.startAccountLogin(provider)
+				}
+				if !supported {
+					ui.Text(c, fmt.Sprintf(a.t(
+						"Signing in to %s here is not supported yet. Sign in to the account in the %s app; it is added on the next refresh.",
+						"暂不支持在此处登录 %s。请在 %s 客户端中登录要添加的账号，刷新后会自动加入列表。"), providerTitle(provider), providerTitle(provider))).FontSize(10).TextColor(faintText).TextAlign(ui.Center)
 				}
 				if provider == "antigravity" {
 					ui.Text(c, a.t("Google refresh token does not rotate and remains valid long term.", "Google Refresh Token 不会轮换，授权后可长期有效查询")).FontSize(10).TextColor(faintText)
+				}
+				if a.accountUI.loginErr != "" {
+					ui.Text(c, a.accountUI.loginErr).FontSize(10).FixedLineHeight(15).TextColor(quotaRose).TextAlign(ui.Center)
 				}
 				// The sign-in this device already has needs no button: the refresh
 				// captures it into the roster on its own, so the only reason to
@@ -1140,7 +1176,7 @@ func (a *App) addAccountDialog(c *ui.Context) {
 		if isLoggingIn {
 			a.cancelAccountLogin()
 		}
-		a.accountUI.add = ""
+		a.accountUI.add, a.accountUI.loginErr = "", ""
 	}
 }
 

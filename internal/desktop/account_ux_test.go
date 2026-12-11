@@ -73,6 +73,10 @@ func TestTurningSwitchingOffWithAccountSyncAsks(t *testing.T) {
 		t.Fatalf("switching turned off without asking: confirm=%v enabled=%v", a.accountUI.disableConfirm, a.accountStore.Enabled())
 	}
 	click(t, tt, "Turn off")
+	// setAccountSwitching runs on a background worker; one frame only drains
+	// what has already been posted, so wait for the worker to deliver before
+	// asserting on the store (a slow or loaded runner loses that race).
+	waitIdle(t, a)
 	tt.Frame()
 	if a.accountStore.Enabled() {
 		t.Fatal("confirming did not turn switching off")

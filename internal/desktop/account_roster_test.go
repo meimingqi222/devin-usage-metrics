@@ -92,7 +92,8 @@ func TestAccountChangesUpdateQuotaRosterImmediately(t *testing.T) {
 	refreshRosterFixture(t, a)
 	p := rosterProfile(t, a, "second@example.com", "two")
 	a.profiles = a.accountStore.List()
-	a.busy["quota"] = true // Keep requests pending; no network is needed for roster edits.
+	a.busy["quota"] = true        // Keep requests pending; no network is needed for roster edits.
+	defer delete(a.busy, "quota") // fake-pending only for this test; the fixture cleanup's waitIdle would otherwise spin out its full deadline
 	a.accountChanged()
 	if len(a.accounts) != 2 {
 		t.Fatalf("new account absent: quota has %d, manager has 2", len(a.accounts))

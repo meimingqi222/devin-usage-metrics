@@ -453,3 +453,62 @@ func tencentLabel(doc object, fallback string) string {
 	}
 	return fallback
 }
+
+// TencentLoginDocument assembles the credential document an in-app Tencent
+// OAuth sign-in produces. token is the auth/token data object, account the
+// login/account data object (nil when that lookup failed). The result is
+// the same canonical shape readWorkBuddyAccount/readCodeBuddyAccount
+// yield, so the store writers and identity code work unchanged.
+func TencentLoginDocument(token, account map[string]any) map[string]any {
+	session := object{
+		"accessToken":    firstString(token, "accessToken", "access_token", "token"),
+		"refreshToken":   firstString(token, "refreshToken", "refresh_token"),
+		"expiresAt":      tencentLoginExpiry(token),
+		"domain":         firstString(token, "domain"),
+		"tokenType":      firstString(token, "tokenType", "token_type"),
+		"uid":            firstString(account, "uid", "id", "uin"),
+		"nickname":       firstString(account, "nickname", "name", "label"),
+		"email":          firstString(account, "email", "mail"),
+		"enterpriseId":   firstString(account, "enterpriseId", "enterprise_id"),
+		"enterpriseName": firstString(account, "enterpriseName", "enterprise_name"),
+		"account":        cloneObject(account),
+		"auth":           cloneObject(token),
+	}
+	return canonicalTencentSession(session)
+}
+
+// tencentLoginExpiry mirrors the gateway's token_expiry_at: expiresAt is a
+// timestamp that seconds values take a millisecond conversion, while
+// expiresIn is a lifetime measured from now.
+func tencentLoginExpiry(token object) int64 {
+	n := int64(numberValue(token["expiresAt"]))
+	if n == 0 {
+		n = int64(numberValue(token["expires_at"]))
+	}
+	if n > 0 {
+		if n < 100000000000 {
+			n *= 1000
+		}
+		return n
+	}
+	seconds := int64(numberValue(token["expiresIn"]))
+	if seconds == 0 {
+		seconds = int64(numberValue(token["expires_in"]))
+	}
+	if seconds > 0 {
+		return time.Now().UnixMilli() + seconds*1000
+	}
+	return 0
+}
+
+// TencentCredentialKind names the store a fresh Tencent sign-in lands in,
+// matching what Account.CredentialKind reports for the live account.
+func TencentCredentialKind(provider string) string {
+	switch provider {
+	case "codebuddy", "codebuddycn":
+		if filepath.Ext(codeBuddyStatePath(provider)) == ".vscdb" {
+			return "vscdb"
+		}
+	}
+	return "file"
+}

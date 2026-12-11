@@ -33,6 +33,11 @@ var (
 // devinAuth1Base overrides the windsurf.com endpoints in tests.
 var devinAuth1Base = ""
 
+// devinAuth1RetryDelay is the pause before the second auth1 attempt. Tests
+// set it to zero (see TestMain) so failure-path tests do not each wait out
+// the production 1.5s backoff.
+var devinAuth1RetryDelay = 1500 * time.Millisecond
+
 func auth1URL(endpoint string) string {
 	if devinAuth1Base == "" {
 		return endpoint
@@ -212,7 +217,7 @@ func auth1Post(ctx context.Context, url string, body []byte, headers map[string]
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()
-			case <-time.After(time.Duration(attempt) * 1500 * time.Millisecond):
+			case <-time.After(time.Duration(attempt) * devinAuth1RetryDelay):
 			}
 		}
 		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))

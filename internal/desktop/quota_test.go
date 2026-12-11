@@ -155,6 +155,7 @@ func TestQuotaRefreshShowsProgress(t *testing.T) {
 	a := quotaFixture(t)
 	a.lang = "zh"
 	a.busy["quota"] = true
+	defer delete(a.busy, "quota") // fake-pending only for this render; the fixture cleanup's waitIdle would otherwise spin out its full deadline
 	tt := ui.NewTester(a.View, 1240, 1000)
 	tt.Frame()
 	for _, text := range []string{"正在刷新…", "查询中…"} {
