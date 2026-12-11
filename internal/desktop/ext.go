@@ -40,7 +40,7 @@ type extUIState struct {
 
 func (a *App) extEntry(c *ui.Context) {
 	t := c.Theme()
-	r := ui.Row(c).Margin(0, 10, 10).Padding(7, 10).Gap(7).Radius(6).Background(controlColor).Border(1, t.Border).AlignItems(ui.Center).Label(a.t("MCP & Skills", "MCP 与 Skills")).Focusable()
+	r := ui.Row(c.Key("nav/ext")).Margin(0, 10, 10).Padding(7, 10).Gap(7).Radius(6).Background(controlColor).Border(1, t.Border).AlignItems(ui.Center).Label(a.t("MCP & Skills", "MCP 与 Skills")).Focusable().Transition(navColorTransition)
 	switch {
 	case a.screen == "ext":
 		r.Background(t.Accent.Alpha(.12)).Border(1, t.Accent.Alpha(.35))
@@ -287,7 +287,7 @@ func (a *App) extAgentFilterMenu(c *ui.Context) {
 func (a *App) extAgentFilterItem(c *ui.Context, agent model.Agent, label string, selected bool) {
 	t := c.Theme()
 	itemLabel := a.t("Filter: ", "筛选：") + label
-	r := ui.Row(c.Key("extAgentFilter/"+string(agent))).Height(26).Shrink(0).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center).Label(itemLabel).Focusable()
+	r := ui.Row(c.Key("extAgentFilter/"+string(agent))).Height(26).Shrink(0).Padding(0, 8).Gap(8).Radius(4).AlignItems(ui.Center).Label(itemLabel).Focusable().Transition(navColorTransition)
 	switch {
 	case selected:
 		r.Background(t.Accent.Alpha(.12))
