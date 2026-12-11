@@ -450,3 +450,119 @@ func TestAccountSyncIgnoresAnEntryWhoseIdentityIsBinaryNoise(t *testing.T) {
 		t.Fatalf("poisoned entry wrote files: %v", files)
 	}
 }
+
+func claudePreciseDoc(email, org, account, access, refresh string) map[string]any {
+	return map[string]any{
+		"claudeAiOauth": map[string]any{
+			"emailAddress": email, "accessToken": access,
+			"refreshToken": refresh, "subscriptionType": "max",
+		},
+		"oauthAccount": map[string]any{
+			"emailAddress": email, "organizationUuid": org, "accountUuid": account,
+		},
+	}
+}
+
+func TestMergeSyncFoldsIdentityPrecision(t *testing.T) {
+	email := "same@example.test"
+	bare := map[string]any{"claudeAiOauth": map[string]any{
+		"emailAddress": email, "accessToken": "old-access", "refreshToken": "old-refresh",
+	}}
+	rich := claudePreciseDoc(email, "org-1", "acct-1", "new-access", "new-refresh")
+	merged := MergeSync(
+		Backup{Version: 1, Entries: []BackupEntry{{Provider: "claude", Credential: bare, ModifiedAt: 10}}},
+		Backup{Version: 1, Entries: []BackupEntry{{Provider: "claude", Credential: rich, ModifiedAt: 20}}},
+	)
+	if len(merged.Entries) != 1 {
+		t.Fatalf("identity precision forked the account: %+v", merged.Entries)
+	}
+	if got := str(obj(merged.Entries[0].Credential["claudeAiOauth"])["accessToken"]); got != "new-access" {
+		t.Fatalf("newer credential lost in precision merge: %q", got)
+	}
+}
+
+func TestMergeSyncKeepsAmbiguousBareEmailSeparate(t *testing.T) {
+	email := "same@example.test"
+	bare := map[string]any{"claudeAiOauth": map[string]any{
+		"emailAddress": email, "accessToken": "bare-access", "refreshToken": "bare-refresh",
+	}}
+	org1 := claudePreciseDoc(email, "org-1", "acct-1", "access-1", "refresh-1")
+	org2 := claudePreciseDoc(email, "org-2", "acct-2", "access-2", "refresh-2")
+	merged := MergeSync(Backup{Version: 1, Entries: []BackupEntry{
+		{Provider: "claude", Credential: bare, ModifiedAt: 10},
+		{Provider: "claude", Credential: org1, ModifiedAt: 20},
+		{Provider: "claude", Credential: org2, ModifiedAt: 30},
+	}})
+	if len(merged.Entries) != 3 {
+		t.Fatalf("ambiguous bare email was merged without enough evidence: %+v", merged.Entries)
+	}
+}
+
+func TestAccountSyncMatchesMorePreciseIdentityWithoutDuplicating(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	email := "same@example.test"
+	bare := map[string]any{"claudeAiOauth": map[string]any{
+		"emailAddress": email, "accessToken": "old-access", "refreshToken": "old-refresh",
+	}}
+	p, err := s.Add("claude", bare, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rich := claudePreciseDoc(email, "org-1", "acct-1", "new-access", "new-refresh")
+	remote := Backup{Version: 1, Entries: []BackupEntry{{Provider: "claude", Credential: rich, ModifiedAt: time.Now().Add(time.Second).UnixNano()}}}
+	r, err := s.ApplySync(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Added != 0 || r.Updated != 1 {
+		t.Fatalf("precise identity should update the local copy, not add another: %+v", r)
+	}
+	profiles := s.List()
+	if len(profiles) != 1 {
+		t.Fatalf("precise identity duplicated the account: %+v", profiles)
+	}
+	if profiles[0].StableID != email+"|org-1|acct-1" {
+		t.Fatalf("profile did not adopt richer identity: %+v", profiles[0])
+	}
+	doc, err := s.ProfileCredential(p.Provider, p.ID)
+	if err != nil || str(obj(doc["claudeAiOauth"])["accessToken"]) != "new-access" {
+		t.Fatalf("local credential was not replaced in place: %+v %v", doc, err)
+	}
+}
+
+func TestAccountSyncProtectsActiveAcrossIdentityPrecision(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	email := "same@example.test"
+	bare := map[string]any{"claudeAiOauth": map[string]any{
+		"emailAddress": email, "accessToken": "local-access", "refreshToken": "local-refresh",
+	}}
+	p, err := s.Add("claude", bare, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.active[p.Provider] = p.ID
+	rich := claudePreciseDoc(email, "org-1", "acct-1", "remote-access", "remote-refresh")
+	remote := Backup{Version: 1, Entries: []BackupEntry{{Provider: "claude", Credential: rich, ModifiedAt: time.Now().Add(time.Second).UnixNano()}}}
+	r, err := s.ApplySync(remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Protected != 1 || r.Added != 0 {
+		t.Fatalf("active local sign-in was not protected across identity precision: %+v", r)
+	}
+	if len(s.List()) != 1 {
+		t.Fatalf("protected remote copy became a duplicate: %+v", s.List())
+	}
+	doc, err := s.ProfileCredential(p.Provider, p.ID)
+	if err != nil || str(obj(doc["claudeAiOauth"])["accessToken"]) != "local-access" {
+		t.Fatalf("active local credential was replaced: %+v %v", doc, err)
+	}
+}

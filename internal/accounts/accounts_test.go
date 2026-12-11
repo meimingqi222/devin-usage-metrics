@@ -1214,3 +1214,49 @@ func TestNicknameLabelsCapturedAccounts(t *testing.T) {
 		t.Fatalf("trae profile: %+v of %+v", trae, profiles)
 	}
 }
+
+func TestRepairFoldsIdentityPrecisionDuplicates(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	email := "same@example.test"
+	bare := map[string]any{"claudeAiOauth": map[string]any{
+		"emailAddress": email, "accessToken": "old-access", "refreshToken": "old-refresh",
+	}}
+	rich := map[string]any{
+		"claudeAiOauth": map[string]any{
+			"emailAddress": email, "accessToken": "new-access", "refreshToken": "new-refresh",
+		},
+		"oauthAccount": map[string]any{
+			"emailAddress": email, "organizationUuid": "org-1", "accountUuid": "acct-1",
+		},
+	}
+	if _, err := s.Add("claude", bare, "file"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add("claude", rich, "file"); err != nil {
+		t.Fatal(err)
+	}
+	profiles := s.List()
+	if len(profiles) != 1 {
+		t.Fatalf("identity precision duplicates stayed visible: %+v", profiles)
+	}
+	if profiles[0].StableID != email+"|org-1|acct-1" {
+		t.Fatalf("survivor did not keep the richer identity: %+v", profiles[0])
+	}
+}
+
+func TestFoldableBareEmailRequiresOneRicherIdentity(t *testing.T) {
+	email := "same@example.test"
+	bare := Profile{Provider: "claude", StableID: email, Email: email}
+	org1 := Profile{Provider: "claude", StableID: email + "|org-1|acct-1", Email: email}
+	org2 := Profile{Provider: "claude", StableID: email + "|org-2|acct-2", Email: email}
+	if foldableProfileIdentity([]Profile{bare, org1}, bare, org1) != true {
+		t.Fatal("unambiguous bare email did not complete to its only richer identity")
+	}
+	if foldableProfileIdentity([]Profile{bare, org1, org2}, bare, org1) {
+		t.Fatal("bare email chose a workspace despite two richer identities")
+	}
+}

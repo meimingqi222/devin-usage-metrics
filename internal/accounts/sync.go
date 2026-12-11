@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/meimingqi222/devin-usage-metrics/internal/credentialid"
@@ -76,6 +77,17 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 	for _, e := range merged.Entries {
 		byID[backupIdentity(e)] = e
 	}
+	identityStables := map[string][]string{}
+	for _, p := range s.data.Profiles {
+		if stable := profileStableForSync(p, nil); stable != "" {
+			identityStables[p.Provider] = append(identityStables[p.Provider], stable)
+		}
+	}
+	for _, e := range merged.Entries {
+		if stable := syncStableOf(e); stable != "" {
+			identityStables[e.Provider] = append(identityStables[e.Provider], stable)
+		}
+	}
 	profiles := make([]Profile, 0, len(s.data.Profiles)+len(wanted))
 	var changes []credentialChange
 	var skipped []SkippedAccount
@@ -86,13 +98,19 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			// copy of the same account restores it; otherwise the record is
 			// kept as it is and reported, never treated as deleted.
 			key := profileSyncKey(p, nil)
-			e, exists := wanted[key]
+			e, exists := BackupEntry{}, false
+			if foundKey, cand, ok := findWantedSyncEntry(wanted, p.Provider, profileStableForSync(p, nil), identityStables[p.Provider]); ok {
+				e, exists, key = cand, true, foundKey
+			}
 			if !exists {
 				// The copy is unreadable, so its own key cannot be derived here;
 				// an incoming entry that derives this record's ID is still the same
 				// account and restores it.
 				if cand, ok := byID[p.Provider+"/"+p.ID]; ok {
-					e, exists, key = cand, true, syncIdentity(cand)
+					stable := profileStableForSync(p, nil)
+					if stableParts(stable) != 1 || !bareIdentityAmbiguous(identityStables[p.Provider], stable) {
+						e, exists, key = cand, true, syncIdentity(cand)
+					}
 				}
 			}
 			if key != "" && exists && s.active[p.Provider] != p.ID {
@@ -105,6 +123,7 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 				changes = append(changes, credentialChange{path: s.credentialPath(p.Provider, p.ID), data: raw, modified: e.ModifiedAt})
 				p.Name, p.NameModifiedAt = e.Name, e.NameModifiedAt
 				p.ModifiedAt, p.Credentials = e.ModifiedAt, docHash(incoming)
+				adoptIncomingIdentity(&p, p.Provider, incoming)
 				result.Updated++
 				profiles = append(profiles, p)
 				continue
@@ -115,14 +134,20 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			continue
 		}
 		key := profileSyncKey(p, doc)
-		e, exists := wanted[key]
+		e, exists := BackupEntry{}, false
+		if foundKey, cand, ok := findWantedSyncEntry(wanted, p.Provider, profileStableForSync(p, doc), identityStables[p.Provider]); ok {
+			e, exists, key = cand, true, foundKey
+		}
 		adopted := false
 		if !exists {
 			// Same record, seen through an incoming entry that still carries the
 			// claim this copy lost: adopt it instead of treating the copy's own
 			// file as a foreign conflict.
 			if cand, ok := byID[p.Provider+"/"+p.ID]; ok {
-				e, exists, adopted = cand, true, true
+				stable := profileStableForSync(p, doc)
+				if stableParts(stable) != 1 || !bareIdentityAmbiguous(identityStables[p.Provider], stable) {
+					e, exists, adopted = cand, true, true
+				}
 			}
 		}
 		active := s.active[p.Provider] == p.ID
@@ -157,6 +182,7 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 				changes = append(changes, credentialChange{path: s.credentialPath(p.Provider, p.ID), data: raw, modified: e.ModifiedAt})
 				p.ModifiedAt = e.ModifiedAt
 				p.Credentials = docHash(incoming)
+				adoptIncomingIdentity(&p, p.Provider, incoming)
 				updated = true
 			}
 		}
@@ -184,6 +210,13 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 				result.Protected++
 				continue
 			}
+			if stable := profileStableForSync(profiles[at], nil); stableParts(stable) == 1 && bareIdentityAmbiguous(identityStables[e.Provider], stable) {
+				// A bare email key collides across workspaces. Leaving the remote
+				// copy unapplied is safer than using it to restore whichever local
+				// record happened to carry that ambiguous key.
+				result.Protected++
+				continue
+			}
 			incoming := backupDocument(e, profiles[at].Kind)
 			raw, marshalErr := json.Marshal(incoming)
 			if marshalErr != nil {
@@ -192,6 +225,7 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			changes = append(changes, credentialChange{path: s.credentialPath(e.Provider, pid), data: raw, modified: e.ModifiedAt})
 			profiles[at].Name, profiles[at].NameModifiedAt = e.Name, e.NameModifiedAt
 			profiles[at].ModifiedAt, profiles[at].Credentials = e.ModifiedAt, docHash(incoming)
+			adoptIncomingIdentity(&profiles[at], e.Provider, incoming)
 			result.Updated++
 			continue
 		}
@@ -299,6 +333,25 @@ func backupDocument(e BackupEntry, kind string) map[string]any {
 		doc["email"] = id.Email
 	}
 	return doc
+}
+
+// adoptIncomingIdentity upgrades profile metadata when a compatible sync
+// entry carries stronger account evidence than the record previously had.
+// It never downgrades a richer stable key to a poorer one.
+func adoptIncomingIdentity(p *Profile, provider string, doc map[string]any) {
+	id := credentialid.Of(provider, doc)
+	if id.Email != "" && !strings.EqualFold(p.Email, id.Email) {
+		p.Email = id.Email
+	}
+	if stableUpgrade(p.StableID, id.Stable) {
+		p.StableID = id.Stable
+	}
+	if id.Plan != "" {
+		p.Plan = id.Plan
+	}
+	if p.Name == "" && id.Stable != "" {
+		p.Label = profileLabel(provider, id, p.ID)
+	}
 }
 
 // Skip reasons for a saved record that cannot take part in sync or export.
