@@ -480,9 +480,6 @@ func findWantedSyncEntry(wanted map[string]BackupEntry, provider, stable string,
 	}
 	exact := provider + "/" + profileID(provider, credentialid.Identity{Stable: stable}, nil, "")
 	if e, ok := wanted[exact]; ok {
-		if stableParts(stable) == 1 && bareIdentityAmbiguous(localStables, stable) {
-			return "", BackupEntry{}, false
-		}
 		return exact, e, true
 	}
 	type match struct {
