@@ -56,9 +56,9 @@ func TestNicknameLabelsAccount(t *testing.T) {
 		{
 			name:       "workbuddy nickname",
 			provider:   "workbuddy",
-			doc:        map[string]any{"uid": "c1de41bc-22d6-4f00-9a00-000000000000", "nickname": "meimingqi222"},
+			doc:        map[string]any{"uid": "c1de41bc-22d6-4f00-9a00-000000000000", "nickname": "test-nick"},
 			wantStable: "c1de41bc-22d6-4f00-9a00-000000000000",
-			wantLabel:  "meimingqi222",
+			wantLabel:  "test-nick",
 		},
 		{
 			name:       "codebuddy nickname",
@@ -70,8 +70,8 @@ func TestNicknameLabelsAccount(t *testing.T) {
 		{
 			name:       "trae nickname",
 			provider:   "trae",
-			doc:        map[string]any{"user_id": "4413905343363648", "nickname": "用户123"},
-			wantStable: "4413905343363648",
+			doc:        map[string]any{"user_id": "0000000000000001", "nickname": "用户123"},
+			wantStable: "0000000000000001",
 			wantLabel:  "用户123",
 		},
 		{
@@ -84,9 +84,9 @@ func TestNicknameLabelsAccount(t *testing.T) {
 		{
 			name:       "no nickname falls back to stable",
 			provider:   "traecn",
-			doc:        map[string]any{"user_id": "4413905343363648"},
-			wantStable: "4413905343363648",
-			wantLabel:  "4413905343363648",
+			doc:        map[string]any{"user_id": "0000000000000001"},
+			wantStable: "0000000000000001",
+			wantLabel:  "0000000000000001",
 		},
 	}
 	for _, tc := range cases {

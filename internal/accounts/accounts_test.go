@@ -1192,7 +1192,7 @@ func TestNicknameLabelsCapturedAccounts(t *testing.T) {
 	// Tencent-family and Trae documents can name the account only by a
 	// nickname; without it the profile label falls back to the raw uid.
 	write(t, h, workBuddyAuthRelPath(), `{"accessToken":"a1","refreshToken":"r1","uid":"u-wb","nickname":"wb-nick"}`)
-	write(t, h, traeStorageRelPath(), traeStorageDoc("4413905343363648", "trae-nick"))
+	write(t, h, traeStorageRelPath(), traeStorageDoc("0000000000000001", "trae-nick"))
 	s := Open()
 	if err := s.SetEnabled(true); err != nil {
 		t.Fatal(err)
@@ -1210,7 +1210,7 @@ func TestNicknameLabelsCapturedAccounts(t *testing.T) {
 		t.Fatalf("workbuddy profile: %+v of %+v", wb, profiles)
 	}
 	trae, ok := labels["trae"]
-	if !ok || trae.Label != "trae-nick" || trae.StableID != "4413905343363648" {
+	if !ok || trae.Label != "trae-nick" || trae.StableID != "0000000000000001" {
 		t.Fatalf("trae profile: %+v of %+v", trae, profiles)
 	}
 }
