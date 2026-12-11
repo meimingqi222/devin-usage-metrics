@@ -178,7 +178,7 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 	if len(devices) > 64 {
 		return result, ErrTooManyDevices
 	}
-	merged := accounts.Backup{Version: 1}
+	var remoteBackups []accounts.Backup
 	unreadable := 0
 	readable := 0
 	digests := make([]string, 0, len(devices))
@@ -203,10 +203,7 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 				continue
 			}
 			deviceReadable = true
-			merged = accounts.MergeSync(merged, accounts.Syncable(b))
-			if len(merged.Entries) > accounts.MaxBackupAccounts {
-				return result, ErrTooManyRemote
-			}
+			remoteBackups = append(remoteBackups, accounts.Syncable(b))
 		}
 		if deviceReadable {
 			readable++
@@ -229,11 +226,18 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 		return
 	}
 	// Snapshot before import keeps downloaded credentials' original timestamp.
+	// Identity-precision folding is not associative: a bare email is safe only
+	// after every workspace from every device is present, so merge the complete
+	// set in one call rather than folding device by device.
 	local, err := store.Snapshot()
 	if err != nil {
 		return result, err
 	}
-	merged = accounts.Syncable(accounts.MergeSync(merged, accounts.Syncable(local)))
+	remoteBackups = append(remoteBackups, accounts.Syncable(local))
+	merged := accounts.Syncable(accounts.MergeSync(remoteBackups...))
+	if len(merged.Entries) > accounts.MaxBackupAccounts {
+		return result, ErrTooManyRemote
+	}
 	legacy := accounts.SyncableV1(merged)
 	rawV1, err := accounts.SealBackup(legacy, password)
 	if err != nil {

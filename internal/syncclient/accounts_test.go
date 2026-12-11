@@ -691,3 +691,62 @@ func TestAccountSyncReportsV2WriteFailureWhenItCarriesNewProviders(t *testing.T)
 		t.Fatalf("new-provider v2 write failure was hidden: %v", err)
 	}
 }
+
+func TestSyncAccountsMergesIdentityPrecisionOnlyAfterAllDevices(t *testing.T) {
+	email := "same@example.test"
+	claudeBare := map[string]any{"claudeAiOauth": map[string]any{
+		"emailAddress": email, "accessToken": "bare-access", "refreshToken": "bare-refresh",
+	}}
+	claudeOrg := func(org, access string) map[string]any {
+		return map[string]any{
+			"claudeAiOauth": map[string]any{"emailAddress": email, "accessToken": access, "refreshToken": "refresh-" + org},
+			"oauthAccount":  map[string]any{"emailAddress": email, "organizationUuid": org, "accountUuid": "acct-" + org},
+		}
+	}
+	seal := func(provider string, doc map[string]any, modified int64) []byte {
+		raw, err := accounts.SealBackup(accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: provider, Credential: doc, ModifiedAt: modified}}}, accountTestPassword)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
+	}
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
+	// Digest order is deliberate: org-1, then the newer bare-email copy, then
+	// org-2. Folding while reading would lose org-1's context before org-2 arrives.
+	cloud.objects[accountV2Prefix+strings.Repeat("0", 64)+".json"] = seal("claude", claudeOrg("org-1", "org1-access"), 10)
+	cloud.objects[accountV2Prefix+strings.Repeat("1", 64)+".json"] = seal("claude", claudeBare, 20)
+	cloud.objects[accountV2Prefix+strings.Repeat("2", 64)+".json"] = seal("claude", claudeOrg("org-2", "org2-access"), 30)
+	server := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer server.Close()
+	store, scope := accountSyncDevice(t, server.URL, "identity-precision-device")
+	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); err != nil {
+		t.Fatal(err)
+	}
+	profiles := store.List()
+	if len(profiles) != 3 {
+		t.Fatalf("bare email collapsed into a workspace before all devices were read: %+v", profiles)
+	}
+	for _, p := range profiles {
+		doc, err := store.ProfileCredential(p.Provider, p.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		access := doc["claudeAiOauth"].(map[string]any)["accessToken"]
+		switch p.StableID {
+		case email:
+			if access != "bare-access" {
+				t.Fatalf("bare profile received workspace credential: %+v", p)
+			}
+		case email + "|org-1|acct-org-1":
+			if access != "org1-access" {
+				t.Fatalf("org-1 profile received another credential: %+v", p)
+			}
+		case email + "|org-2|acct-org-2":
+			if access != "org2-access" {
+				t.Fatalf("org-2 profile received another credential: %+v", p)
+			}
+		default:
+			t.Fatalf("unexpected profile identity: %+v", p)
+		}
+	}
+}
