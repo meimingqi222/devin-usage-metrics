@@ -563,3 +563,96 @@ func TestReadTraeAccountCapturesSeparateDeviceKey(t *testing.T) {
 		t.Fatalf("device key = %#v", got)
 	}
 }
+
+func TestTencentLoginDocumentShape(t *testing.T) {
+	doc := TencentLoginDocument(
+		object{"accessToken": "a1", "refreshToken": "r1", "expiresIn": 3600, "tokenType": "Bearer", "domain": "copilot.tencent.com"},
+		object{"uid": "u1", "nickname": "nick", "email": "n@example.com", "enterpriseId": "e1", "enterpriseName": "E"},
+	)
+	if str(doc["access_token"]) != "a1" || str(doc["refresh_token"]) != "r1" || str(doc["token_type"]) != "Bearer" {
+		t.Fatalf("token fields: %v", doc)
+	}
+	if str(doc["uid"]) != "u1" || str(doc["nickname"]) != "nick" || str(doc["email"]) != "n@example.com" {
+		t.Fatalf("account fields: %v", doc)
+	}
+	if str(doc["enterprise_id"]) != "e1" || str(doc["enterprise_name"]) != "E" || str(doc["domain"]) != "copilot.tencent.com" {
+		t.Fatalf("tenant fields: %v", doc)
+	}
+	if expires := numberValue(doc["expires_at"]); expires < 1e12 || expires > float64(time.Now().UnixMilli()+3600*1000+60000) {
+		t.Fatalf("expires_at is not a future millisecond timestamp: %v", doc["expires_at"])
+	}
+	// The switch writers read the account and auth payloads back out of the
+	// embedded session.
+	session := obj(doc["session"])
+	if str(obj(session["account"])["uid"]) != "u1" || str(obj(session["auth"])["refreshToken"]) != "r1" {
+		t.Fatalf("session payload: %v", session)
+	}
+}
+
+func TestTencentLoginDocumentExpiresAtSeconds(t *testing.T) {
+	doc := TencentLoginDocument(
+		object{"accessToken": "a1", "expiresAt": 1700000000},
+		nil,
+	)
+	if numberValue(doc["expires_at"]) != 1700000000000 {
+		t.Fatalf("expires_at: %v", doc["expires_at"])
+	}
+}
+
+func TestTraeLoginDocumentRoundTripsThroughStorage(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "storage.json")
+	expires := time.Now().Add(time.Hour).Unix()
+	doc := TraeLoginDocument("trae", TraeLoginResult{
+		AccessToken: "login-access", RefreshToken: "login-refresh", TokenType: "Bearer",
+		ExpiresAt: expires, Email: "user@example.test", UserID: "user-9", Nickname: "用户9527",
+		LoginHost: "https://www.trae.ai", LoginRegion: "sg", LoginTraceID: "trace-1",
+		PlatformID: "trae", PlatformName: "Trae", AuthClientID: "ono9krqynydwx5", AuthDomain: "www.trae.ai",
+		CallbackQuery:    object{"authCode": "code-1"},
+		ExchangeResponse: object{"Result": object{"AccessToken": "login-access"}},
+		APIHost:          "https://growsg-normal.trae.ai",
+		DeviceInfo:       object{"DeviceID": "device-9"},
+		DeviceKeyPair:    object{"privateKeyPEM": "private", "publicKeyPEM": "public"},
+		UserTag:          "row",
+	})
+	if got := str(doc["email"]); got != "user@example.test" {
+		t.Fatalf("email = %q", got)
+	}
+	if str(doc["provider_id"]) != traeDefaultProviderID {
+		t.Fatalf("provider_id = %v", doc["provider_id"])
+	}
+	if doc["expires_at"] != expires {
+		t.Fatalf("expires_at = %v", doc["expires_at"])
+	}
+	if err := writeTraeAccount("trae", path, doc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readTraeAccount("trae", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["access_token"] != "login-access" || got["refresh_token"] != "login-refresh" ||
+		got["user_id"] != "user-9" || got["nickname"] != "用户9527" || got["email"] != "user@example.test" {
+		t.Fatalf("got = %#v", got)
+	}
+	root, _ := readJSONObjectFile(path)
+	pair := obj(traeDecodeStorageObject(str(root[traeDeviceKeyPrefix+"device-9"])))
+	if str(pair["privateKeyPEM"]) != "private" || str(pair["publicKeyPEM"]) != "public" {
+		t.Fatalf("device key pair = %#v", pair)
+	}
+	if str(root[traeUserTagKey]) == "" {
+		t.Fatal("usertag was not persisted")
+	}
+}
+
+func TestTraeLoginDocumentDropsMaskedEmail(t *testing.T) {
+	doc := TraeLoginDocument("trae", TraeLoginResult{
+		AccessToken: "a", Email: "u***r@example.test", UserID: "user-9",
+	})
+	if str(doc["email"]) != "" {
+		t.Fatalf("masked email kept: %q", doc["email"])
+	}
+	doc = TraeLoginDocument("traecn", TraeLoginResult{AccessToken: "a", Email: "unknown"})
+	if str(doc["email"]) != "" {
+		t.Fatalf("placeholder email kept: %q", doc["email"])
+	}
+}

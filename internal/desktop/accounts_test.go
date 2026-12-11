@@ -380,3 +380,41 @@ func TestParallelQuotaDashboardAndSwitch(t *testing.T) {
 		t.Fatalf("tray switch button missing: %q", trayTester.Texts())
 	}
 }
+
+func TestAddAccountDialogUnsupportedAndLoginError(t *testing.T) {
+	a := accountFixture(t)
+	a.lang = "zh"
+	tt := ui.NewTester(a.View, 1240, 780)
+	tt.SetScale(2)
+
+	// WorkBuddy AI cannot sign in inside the app: the button is disabled and
+	// the dialog explains the account is picked up on the next refresh.
+	a.openAddAccount("workbuddyai")
+	tt.Frame()
+	if !tt.HasText("暂不支持在此处登录 WorkBuddy AI。请在 WorkBuddy AI 客户端中登录要添加的账号，刷新后会自动加入列表。") {
+		t.Fatalf("unsupported note missing: %q", tt.Texts())
+	}
+
+	// Trae offers in-app sign-in now.
+	a.accountUI.add = ""
+	a.openAddAccount("trae")
+	tt.Frame()
+	if !tt.HasText("将在系统浏览器中打开 Trae 登录页，登录完成后账号副本保存在本机，当前登录保持不变。") {
+		t.Fatalf("trae notice missing: %q", tt.Texts())
+	}
+	if tt.HasText("暂不支持在此处登录") {
+		t.Fatalf("unsupported note still shown for trae: %q", tt.Texts())
+	}
+
+	// A failed sign-in reports inside the dialog, not behind it.
+	a.accountUI.add, a.accountUI.loginErr = "", ""
+	a.openAddAccount("workbuddy")
+	a.accountUI.loginErr = "登录超时，请重试。"
+	tt.Frame()
+	if !tt.HasText("登录超时，请重试。") {
+		t.Fatalf("login error not rendered in dialog: %q", tt.Texts())
+	}
+	if !tt.HasText("将在系统浏览器中打开 WorkBuddy 登录页，登录完成后账号副本保存在本机，当前登录保持不变。") {
+		t.Fatalf("tencent notice missing: %q", tt.Texts())
+	}
+}

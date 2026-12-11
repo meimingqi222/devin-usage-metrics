@@ -43,9 +43,12 @@ func GrokEntry(doc map[string]any) (string, map[string]any) {
 
 // Identity is what a credential document says about its account. Stable is
 // the provider's own account key, empty when the document carries none.
+// Name is a display name the document carries (a nickname); it never feeds
+// the stable key.
 type Identity struct {
 	Stable string
 	Email  string
+	Name   string
 	Plan   string
 }
 
@@ -120,14 +123,14 @@ func Of(provider string, doc map[string]any) Identity {
 		email := PlausibleEmail(str(doc["email"]))
 		uid := str(doc["uid"])
 		enterprise := str(doc["enterprise_id"])
-		return Identity{Stable: join(email, uid, enterprise), Email: email}
+		return Identity{Stable: join(email, uid, enterprise), Email: email, Name: str(doc["nickname"])}
 	case "trae", "traecn":
 		email := PlausibleEmail(str(doc["email"]))
 		uid := str(doc["user_id"])
 		if uid == "" {
 			uid = str(doc["uid"])
 		}
-		return Identity{Stable: join(email, uid), Email: email, Plan: str(doc["plan_type"])}
+		return Identity{Stable: join(email, uid), Email: email, Name: str(doc["nickname"]), Plan: str(doc["plan_type"])}
 	case "devin":
 		email := str(doc["email"])
 		if email == "" {
@@ -214,10 +217,14 @@ func Claims(provider string, doc map[string]any) Identity {
 	return Identity{}
 }
 
-// Label is the account name a person reads: email first, then the stable key.
+// Label is the account name a person reads: email first, then the document's
+// display name, then the stable key.
 func Label(provider string, id Identity) string {
 	if id.Email != "" {
 		return id.Email
+	}
+	if id.Name != "" {
+		return id.Name
 	}
 	if id.Stable != "" {
 		return id.Stable
