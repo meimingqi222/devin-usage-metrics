@@ -416,16 +416,73 @@ func profileSyncKey(p Profile, doc map[string]any) string {
 	return ""
 }
 
+func stableLineageCompatible(a, b string) bool {
+	if a == b {
+		return true
+	}
+	_, _, ok := stablePrefix(a, b)
+	return ok
+}
+
+// bareCompletionAmbiguous checks every local identity beneath a bare first
+// claim, not only the entries still waiting in the remote backup. A recovery
+// candidate is safe only when those local forms and the candidate are one
+// nested lineage; two divergent workspaces mean the bare copy cannot tell
+// which one it belongs to.
+func bareCompletionAmbiguous(localStables []string, bare, candidate string) bool {
+	forms := []string{candidate}
+	seen := map[string]bool{candidate: true}
+	for _, stable := range localStables {
+		if stable == "" || stable == bare || !strings.HasPrefix(stable, bare+"|") || seen[stable] {
+			continue
+		}
+		seen[stable] = true
+		forms = append(forms, stable)
+	}
+	for i := range forms {
+		for j := i + 1; j < len(forms); j++ {
+			if !stableLineageCompatible(forms[i], forms[j]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func bareIdentityAmbiguous(localStables []string, bare string) bool {
+	forms := []string{}
+	seen := map[string]bool{}
+	for _, stable := range localStables {
+		if stable == "" || stable == bare || !strings.HasPrefix(stable, bare+"|") || seen[stable] {
+			continue
+		}
+		seen[stable] = true
+		forms = append(forms, stable)
+	}
+	for i := range forms {
+		for j := i + 1; j < len(forms); j++ {
+			if !stableLineageCompatible(forms[i], forms[j]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // findWantedSyncEntry resolves an incoming entry against a local stable
 // identity. Exact keys win. Prefix forms are considered only when they identify
 // one candidate: email|org may complete to email|org|account, and a bare email
-// may complete only when the remote set has one identity beneath that email.
-func findWantedSyncEntry(wanted map[string]BackupEntry, provider, stable string) (string, BackupEntry, bool) {
+// may complete only when remote and local identities leave one unambiguous
+// lineage beneath it.
+func findWantedSyncEntry(wanted map[string]BackupEntry, provider, stable string, localStables []string) (string, BackupEntry, bool) {
 	if stable == "" {
 		return "", BackupEntry{}, false
 	}
 	exact := provider + "/" + profileID(provider, credentialid.Identity{Stable: stable}, nil, "")
 	if e, ok := wanted[exact]; ok {
+		if stableParts(stable) == 1 && bareIdentityAmbiguous(localStables, stable) {
+			return "", BackupEntry{}, false
+		}
 		return exact, e, true
 	}
 	type match struct {
@@ -446,10 +503,14 @@ func findWantedSyncEntry(wanted map[string]BackupEntry, provider, stable string)
 			matches = append(matches, match{key, e})
 		}
 	}
-	if len(matches) == 1 {
-		return matches[0].key, matches[0].entry, true
+	if len(matches) != 1 {
+		return "", BackupEntry{}, false
 	}
-	return "", BackupEntry{}, false
+	other := syncStableOf(matches[0].entry)
+	if shorter, parts, ok := stablePrefix(stable, other); ok && parts == 1 && bareCompletionAmbiguous(localStables, shorter, other) {
+		return "", BackupEntry{}, false
+	}
+	return matches[0].key, matches[0].entry, true
 }
 
 // Syncable drops credentials that have no stable identity. File import still
