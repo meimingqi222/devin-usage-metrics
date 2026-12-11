@@ -7,6 +7,7 @@ import (
 	"os"
 	"runtime"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/meimingqi222/devin-usage-metrics/internal/credentialid"
@@ -95,6 +96,11 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 					e, exists, key = cand, true, syncIdentity(cand)
 				}
 			}
+			if !exists {
+				if foundKey, cand, ok := findWantedSyncEntry(wanted, p.Provider, profileStableForSync(p, nil)); ok {
+					e, exists, key = cand, true, foundKey
+				}
+			}
 			if key != "" && exists && s.active[p.Provider] != p.ID {
 				incoming := backupDocument(e, p.Kind)
 				raw, marshalErr := json.Marshal(incoming)
@@ -105,6 +111,7 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 				changes = append(changes, credentialChange{path: s.credentialPath(p.Provider, p.ID), data: raw, modified: e.ModifiedAt})
 				p.Name, p.NameModifiedAt = e.Name, e.NameModifiedAt
 				p.ModifiedAt, p.Credentials = e.ModifiedAt, docHash(incoming)
+				adoptIncomingIdentity(&p, p.Provider, incoming)
 				result.Updated++
 				profiles = append(profiles, p)
 				continue
@@ -123,6 +130,11 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			// file as a foreign conflict.
 			if cand, ok := byID[p.Provider+"/"+p.ID]; ok {
 				e, exists, adopted = cand, true, true
+			}
+		}
+		if !exists {
+			if foundKey, cand, ok := findWantedSyncEntry(wanted, p.Provider, profileStableForSync(p, doc)); ok {
+				e, exists, key = cand, true, foundKey
 			}
 		}
 		active := s.active[p.Provider] == p.ID
@@ -157,6 +169,7 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 				changes = append(changes, credentialChange{path: s.credentialPath(p.Provider, p.ID), data: raw, modified: e.ModifiedAt})
 				p.ModifiedAt = e.ModifiedAt
 				p.Credentials = docHash(incoming)
+				adoptIncomingIdentity(&p, p.Provider, incoming)
 				updated = true
 			}
 		}
@@ -192,6 +205,7 @@ func (s *Store) ApplySync(remote Backup) (result SyncResult, err error) {
 			changes = append(changes, credentialChange{path: s.credentialPath(e.Provider, pid), data: raw, modified: e.ModifiedAt})
 			profiles[at].Name, profiles[at].NameModifiedAt = e.Name, e.NameModifiedAt
 			profiles[at].ModifiedAt, profiles[at].Credentials = e.ModifiedAt, docHash(incoming)
+			adoptIncomingIdentity(&profiles[at], e.Provider, incoming)
 			result.Updated++
 			continue
 		}
@@ -299,6 +313,25 @@ func backupDocument(e BackupEntry, kind string) map[string]any {
 		doc["email"] = id.Email
 	}
 	return doc
+}
+
+// adoptIncomingIdentity upgrades profile metadata when a compatible sync
+// entry carries stronger account evidence than the record previously had.
+// It never downgrades a richer stable key to a poorer one.
+func adoptIncomingIdentity(p *Profile, provider string, doc map[string]any) {
+	id := credentialid.Of(provider, doc)
+	if id.Email != "" && !strings.EqualFold(p.Email, id.Email) {
+		p.Email = id.Email
+	}
+	if stableUpgrade(p.StableID, id.Stable) {
+		p.StableID = id.Stable
+	}
+	if id.Plan != "" {
+		p.Plan = id.Plan
+	}
+	if p.Name == "" && id.Stable != "" {
+		p.Label = profileLabel(provider, id, p.ID)
+	}
 }
 
 // Skip reasons for a saved record that cannot take part in sync or export.

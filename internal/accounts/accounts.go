@@ -1244,6 +1244,43 @@ func (s *Store) unsuppressSurvivorsLocked() bool {
 	return changed
 }
 
+// foldableProfileIdentity reports whether two saved records are the same
+// account seen at different identity evidence levels. email|org can complete
+// to email|org|account. A bare email completes only when the profile set has
+// exactly one richer identity beneath it; with several workspaces under that
+// email there is no safe choice.
+func foldableProfileIdentity(profiles []Profile, a, b Profile) bool {
+	if a.Provider != b.Provider || !supported(a.Provider) || a.StableID == "" || b.StableID == "" {
+		return false
+	}
+	if a.StableID == b.StableID {
+		return true
+	}
+	if a.Provider == "antigravity" && a.Email != "" && strings.EqualFold(a.Email, b.Email) {
+		return true
+	}
+	shorter, parts, ok := stablePrefix(a.StableID, b.StableID)
+	if !ok {
+		return false
+	}
+	if parts >= 2 {
+		return true
+	}
+	if parts != 1 {
+		return false
+	}
+	richer := map[string]bool{}
+	for _, p := range profiles {
+		if p.Provider != a.Provider || p.StableID == shorter {
+			continue
+		}
+		if strings.HasPrefix(p.StableID, shorter+"|") {
+			richer[p.StableID] = true
+		}
+	}
+	return len(richer) == 1
+}
+
 // foldDuplicateAccountsLocked merges records of the same provider carrying
 // the same stable identity: they are one account with two copies, and the
 // pair reads as a duplicate in every list. A record whose credential file
@@ -1271,6 +1308,14 @@ func (s *Store) foldDuplicateAccountsLocked() bool {
 			}
 			j, ok := seen[key]
 			if !ok {
+				for prior := 0; prior < i; prior++ {
+					if foldableProfileIdentity(s.data.Profiles, s.data.Profiles[prior], *p) {
+						j, ok = prior, true
+						break
+					}
+				}
+			}
+			if !ok {
 				seen[key] = i
 				continue
 			}
@@ -1288,6 +1333,9 @@ func (s *Store) foldDuplicateAccountsLocked() bool {
 				keep, drop = i, j
 			}
 			kd, dd := &s.data.Profiles[keep], &s.data.Profiles[drop]
+			if ddDoc, err := s.readCredential(*dd); err == nil {
+				adoptIncomingIdentity(kd, dd.Provider, ddDoc)
+			}
 			if kd.Name == "" && dd.Name != "" {
 				kd.Name, kd.NameModifiedAt = dd.Name, dd.NameModifiedAt
 			}

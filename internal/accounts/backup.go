@@ -276,18 +276,165 @@ func syncStable(provider string, id credentialid.Identity) string {
 	return id.Stable
 }
 
-func profileSyncKey(p Profile, doc map[string]any) string {
-	if key := syncIdentity(BackupEntry{Provider: p.Provider, Credential: doc}); key != "" {
-		return key
+func syncStableOf(e BackupEntry) string {
+	return syncStable(e.Provider, credentialid.Of(e.Provider, e.Credential))
+}
+
+func stableParts(stable string) int {
+	if stable == "" {
+		return 0
+	}
+	return strings.Count(stable, "|") + 1
+}
+
+// stablePrefix reports whether one identity is a strict prefix of the other:
+// email|org names the same login scope as email|org|account, only with less
+// evidence. A bare email is also a possible prefix, but callers must first
+// prove it is unambiguous because one email can belong to several orgs.
+func stablePrefix(a, b string) (shorter string, parts int, ok bool) {
+	if a == "" || b == "" || a == b {
+		return "", 0, false
+	}
+	if strings.HasPrefix(a, b+"|") {
+		return b, stableParts(b), true
+	}
+	if strings.HasPrefix(b, a+"|") {
+		return a, stableParts(a), true
+	}
+	return "", 0, false
+}
+
+func compatibleSyncIdentity(entries []BackupEntry, a, b BackupEntry) bool {
+	if a.Provider != b.Provider {
+		return false
+	}
+	sa, sb := syncStableOf(a), syncStableOf(b)
+	if sa == "" || sb == "" {
+		return false
+	}
+	if sa == sb {
+		return true
+	}
+	shorter, parts, ok := stablePrefix(sa, sb)
+	if !ok {
+		return false
+	}
+	if parts >= 2 {
+		return true
+	}
+	if parts != 1 {
+		return false
+	}
+	// A bare email can name either of two workspaces. Merge it only when this
+	// merge set contains exactly one richer form beneath that email.
+	richer := map[string]bool{}
+	for _, e := range entries {
+		if e.Provider != a.Provider {
+			continue
+		}
+		s := syncStableOf(e)
+		if s != shorter && strings.HasPrefix(s, shorter+"|") {
+			richer[s] = true
+		}
+	}
+	return len(richer) == 1
+}
+
+func mergeBackupEntries(old, e BackupEntry) BackupEntry {
+	credential := old
+	if e.ModifiedAt > old.ModifiedAt || e.ModifiedAt == old.ModifiedAt && docHash(e.Credential) > docHash(old.Credential) {
+		credential = e
+	}
+	name := old
+	if e.NameModifiedAt > old.NameModifiedAt || e.NameModifiedAt == old.NameModifiedAt && e.Name > old.Name {
+		name = e
+	}
+	credential.Name, credential.NameModifiedAt = name.Name, name.NameModifiedAt
+	return credential
+}
+
+// mergeCompatibleSyncEntries folds identities that are the same account at
+// different evidence levels. Exact stable keys have already merged; this pass
+// handles email|org beside email|org|account, plus a bare email only when one
+// richer identity exists beneath it. Ambiguous bare emails stay separate rather
+// than risking a cross-workspace merge.
+func mergeCompatibleSyncEntries(entries []BackupEntry) []BackupEntry {
+	groups := append([]BackupEntry(nil), entries...)
+	for {
+		merged := false
+	outer:
+		for i := 0; i < len(groups); i++ {
+			for j := i + 1; j < len(groups); j++ {
+				if !compatibleSyncIdentity(groups, groups[i], groups[j]) {
+					continue
+				}
+				groups[i] = mergeBackupEntries(groups[i], groups[j])
+				groups = append(groups[:j], groups[j+1:]...)
+				merged = true
+				break outer
+			}
+		}
+		if !merged {
+			return groups
+		}
+	}
+}
+
+func profileStableForSync(p Profile, doc map[string]any) string {
+	if doc != nil {
+		if stable := syncStable(p.Provider, credentialid.Of(p.Provider, doc)); stable != "" {
+			return stable
+		}
 	}
 	stable := p.StableID
 	if p.Provider == "antigravity" && p.Email != "" {
 		stable = p.Email
 	}
+	return stable
+}
+
+func profileSyncKey(p Profile, doc map[string]any) string {
+	stable := profileStableForSync(p, doc)
 	if stable != "" {
 		return p.Provider + "/" + profileID(p.Provider, credentialid.Identity{Stable: stable}, nil, "")
 	}
 	return ""
+}
+
+// findWantedSyncEntry resolves an incoming entry against a local stable
+// identity. Exact keys win. Prefix forms are considered only when they identify
+// one candidate: email|org may complete to email|org|account, and a bare email
+// may complete only when the remote set has one identity beneath that email.
+func findWantedSyncEntry(wanted map[string]BackupEntry, provider, stable string) (string, BackupEntry, bool) {
+	if stable == "" {
+		return "", BackupEntry{}, false
+	}
+	exact := provider + "/" + profileID(provider, credentialid.Identity{Stable: stable}, nil, "")
+	if e, ok := wanted[exact]; ok {
+		return exact, e, true
+	}
+	type match struct {
+		key   string
+		entry BackupEntry
+	}
+	var matches []match
+	for key, e := range wanted {
+		if e.Provider != provider {
+			continue
+		}
+		other := syncStableOf(e)
+		if other == stable {
+			matches = append(matches, match{key, e})
+			continue
+		}
+		if _, _, ok := stablePrefix(stable, other); ok {
+			matches = append(matches, match{key, e})
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0].key, matches[0].entry, true
+	}
+	return "", BackupEntry{}, false
 }
 
 // Syncable drops credentials that have no stable identity. File import still
@@ -352,10 +499,13 @@ func MergeBackups(backups ...Backup) Backup {
 }
 
 // MergeSync is the account-sync merge: LWW on credential time and name time
-// independently, tombstones versus credTime, identity by StableID only.
-// Absence of an account is not a deletion.
+// independently, tombstones versus credTime, identity by stable account
+// claims. Compatible precision levels of one identity then fold together;
+// ambiguous bare emails stay separate. Absence of an account is not a deletion.
 func MergeSync(backups ...Backup) Backup {
-	return mergeBackups(syncIdentity, backups...)
+	out := mergeBackups(syncIdentity, backups...)
+	out.Entries = mergeCompatibleSyncEntries(out.Entries)
+	return out
 }
 
 func mergeBackups(identity func(BackupEntry) string, backups ...Backup) Backup {
@@ -372,16 +522,7 @@ func mergeBackups(identity func(BackupEntry) string, backups ...Backup) Backup {
 				entries[key] = e
 				continue
 			}
-			credential := old
-			if e.ModifiedAt > old.ModifiedAt || e.ModifiedAt == old.ModifiedAt && docHash(e.Credential) > docHash(old.Credential) {
-				credential = e
-			}
-			name := old
-			if e.NameModifiedAt > old.NameModifiedAt || e.NameModifiedAt == old.NameModifiedAt && e.Name > old.Name {
-				name = e
-			}
-			credential.Name, credential.NameModifiedAt = name.Name, name.NameModifiedAt
-			entries[key] = credential
+			entries[key] = mergeBackupEntries(old, e)
 		}
 		for key, at := range b.Deleted {
 			deleted[key] = max(deleted[key], at)
@@ -532,7 +673,9 @@ func (s *Store) suppressRecordBackupLocked(p Profile) {
 
 // identityKeysLocked is every identity-space key this credential answers
 // to: the document identity used by file backups, the stable sync key, and
-// the profile-level key used when the document has no claims of its own.
+// the profile-level key. The profile key is included even when the document
+// is merely less precise: a duplicate's richer evidence can upgrade the
+// record before its own credential document is rewritten.
 func (s *Store) identityKeysLocked(p Profile, doc map[string]any) []string {
 	entry := BackupEntry{Provider: p.Provider, Credential: doc}
 	out := []string{backupIdentity(entry)}
@@ -540,6 +683,9 @@ func (s *Store) identityKeysLocked(p Profile, doc map[string]any) []string {
 		out = append(out, key)
 	}
 	if key := profileSyncKey(p, doc); key != "" {
+		out = append(out, key)
+	}
+	if key := profileSyncKey(p, nil); key != "" {
 		out = append(out, key)
 	}
 	return out
