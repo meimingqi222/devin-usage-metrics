@@ -304,6 +304,18 @@ func stablePrefix(a, b string) (shorter string, parts int, ok bool) {
 	return "", 0, false
 }
 
+// tenantScopedSyncProvider names providers whose trailing enterprise_id is a
+// tenant selector, not mere identity precision. Personal and enterprise
+// sign-ins can share email and uid while querying different quota scopes, so
+// only an exact stable key may merge them.
+func tenantScopedSyncProvider(provider string) bool {
+	switch provider {
+	case "workbuddy", "workbuddyai", "codebuddy", "codebuddycn":
+		return true
+	}
+	return false
+}
+
 func compatibleSyncIdentity(entries []BackupEntry, a, b BackupEntry) bool {
 	if a.Provider != b.Provider {
 		return false
@@ -314,6 +326,9 @@ func compatibleSyncIdentity(entries []BackupEntry, a, b BackupEntry) bool {
 	}
 	if sa == sb {
 		return true
+	}
+	if tenantScopedSyncProvider(a.Provider) {
+		return false
 	}
 	shorter, parts, ok := stablePrefix(sa, sb)
 	if !ok {

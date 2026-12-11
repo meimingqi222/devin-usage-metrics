@@ -1259,6 +1259,9 @@ func foldableProfileIdentity(profiles []Profile, a, b Profile) bool {
 	if a.Provider == "antigravity" && a.Email != "" && strings.EqualFold(a.Email, b.Email) {
 		return true
 	}
+	if tenantScopedSyncProvider(a.Provider) {
+		return false
+	}
 	shorter, parts, ok := stablePrefix(a.StableID, b.StableID)
 	if !ok {
 		return false
