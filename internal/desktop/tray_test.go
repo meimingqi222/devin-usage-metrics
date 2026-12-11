@@ -120,6 +120,7 @@ func TestTrayRefreshShowsProgress(t *testing.T) {
 	a := fixture(t)
 	a.lang = "zh"
 	a.busy["quota"] = true
+	defer delete(a.busy, "quota") // fake-pending only for this render; see TestQuotaRefreshShowsProgress
 	a.accounts = []accountResult{
 		{account: quota.Account{Key: "claude", Provider: "claude", Label: "me@example.com"}, result: quota.Result{Plan: "Pro", Windows: []quota.Window{{Label: "5h", UsedPercent: 40}}}},
 	}

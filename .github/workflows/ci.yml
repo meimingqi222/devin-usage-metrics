@@ -25,6 +25,7 @@ jobs:
           - os: windows-latest
             target: windows/amd64
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -72,11 +73,27 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - run: go vet ./...
-      - run: go test -race ./...
+      - run: go test ./...
       - name: Verify no cgo is needed
         env:
           CGO_ENABLED: '0'
-        run: go test ./...
+        run: go build ./...
+
+  # The race detector multiplies CPU-bound suites (desktop UI rendering,
+  # account-backup PBKDF2) several-fold, so running it on every OS tripled
+  # the slowest leg for the same coverage. It runs once, on Ubuntu, in
+  # parallel with the desktop matrix above.
+  race:
+    name: Race tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - run: go test -race ./...
 
   privacy:
     name: Privacy gate
@@ -105,6 +122,6 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: sync-server/go.mod
-          cache-dependency-path: sync-server/go.sum
+          cache-dependency-path: sync-server/go.mod
       - run: go test -race ./...
       - run: go vet ./...

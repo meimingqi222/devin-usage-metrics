@@ -269,9 +269,10 @@ func TestResolveDevinIdentities(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	oldIdentity := devinIdentityURL
-	devinIdentityURL = server.URL + "/GetCurrentUserName"
-	defer func() { devinIdentityURL = oldIdentity }()
+	// Point the auth1 base at the mock too: the primary protobuf identity
+	// call goes there first, and without this it reaches the live service
+	// (seconds of WAN latency, and a network-dependent test).
+	useAuth1Server(t, server)
 
 	named, err := ParseDevinImport("devin-session-token$named", "org-team")
 	if err != nil {
@@ -328,9 +329,10 @@ func TestExchangeDevinCode(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	oldExchange, oldIdentity := devinExchangeURL, devinIdentityURL
-	devinExchangeURL, devinIdentityURL = server.URL+"/ExchangeDevinCode", server.URL+"/GetCurrentUserName"
-	defer func() { devinExchangeURL, devinIdentityURL = oldExchange, oldIdentity }()
+	useAuth1Server(t, server) // keep the identity lookup off the live service; see TestResolveDevinIdentities
+	oldExchange := devinExchangeURL
+	devinExchangeURL = server.URL + "/ExchangeDevinCode"
+	defer func() { devinExchangeURL = oldExchange }()
 	doc, err := ExchangeDevinCode(context.Background(), "code-1")
 	if err != nil {
 		t.Fatal(err)

@@ -36,6 +36,10 @@ func TestMain(m *testing.M) {
 	devinRefresh = func(context.Context, string) (DevinIDERefresh, error) {
 		return DevinIDERefresh{}, errors.New("no auth issuer in tests")
 	}
+	// Retry and poll waits keep their production durations in the binary;
+	// tests only need the state machine, not the wall-clock gaps.
+	devinAuth1RetryDelay = 0
+	tencentLoginPollInterval = 5 * time.Millisecond
 
 	os.Exit(m.Run())
 }

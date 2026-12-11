@@ -21,7 +21,9 @@ import (
 // CodeBuddy.
 const tencentLoginUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-const tencentLoginPollInterval = 1500 * time.Millisecond
+// var so tests can shrink the poll wait (see TestMain); production polls the
+// gateway every 1.5s.
+var tencentLoginPollInterval = 1500 * time.Millisecond
 
 // tencentLoginBase is a variable so tests can point the flow at a local
 // server.
