@@ -804,6 +804,45 @@ func (a Account) ReadOnlyReason() string {
 	return "this agent's accounts can't be switched"
 }
 
+// ErrSignedOut reports a sign-in store that holds no login: the client is
+// signed out, or was never signed in on this machine. A switch may write
+// such a store's first login. Any other read failure may come from a store
+// that still holds a sign-in, so it never counts as this.
+var ErrSignedOut = errors.New("signed out")
+
+// ClientStoreAccount names a WorkBuddy or Trae client's sign-in store even
+// when nobody is signed in there, as DevinCLIStoreAccount does for the CLI.
+// Signing out in the client deletes its login, and the saved accounts must
+// still be able to log it back in. ok is false for another provider, or for
+// a client that was never launched on this machine.
+func ClientStoreAccount(provider string) (Account, bool) {
+	var path, label string
+	switch provider {
+	case "workbuddy", "workbuddyai":
+		label = "WorkBuddy"
+		if provider == "workbuddyai" {
+			label = "WorkBuddy AI"
+		}
+		// The client has been here if its configuration root exists, or the
+		// shared directory a version before 5.13 kept the login in.
+		if dirExists(workBuddyConfigDir(provider)) || dirExists(workBuddySharedAuthDir()) {
+			path = workBuddyAuthPath(provider)
+		}
+	case "trae", "traecn":
+		label = "Trae"
+		if provider == "traecn" {
+			label = "Trae CN"
+		}
+		if dirExists(TraeDataDir(provider)) {
+			path = traeStoragePath(provider)
+		}
+	}
+	if path == "" {
+		return Account{}, false
+	}
+	return Account{Key: provider + "-store", Provider: provider, Label: label, source: path}, true
+}
+
 // LoginNote says why the live document is not a switchable account while
 // its store is still writable (Codex API-key mode, a signed-out file). It
 // is nil for a real account.

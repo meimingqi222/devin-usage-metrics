@@ -52,6 +52,46 @@ type Result struct {
 	RetryIn  int64 `json:"retry_in_secs,omitempty"`
 	// Reset is Claude's reset grants, when the account has any.
 	Reset *ClaudeReset `json:"reset,omitempty"`
+	// Credits is the balance of an account billed in credits, as Trae is.
+	// nil when the account is not billed that way.
+	Credits *Credits `json:"credits,omitempty"`
+}
+
+// Credits is a balance an account spends from: what is left across every
+// pack, and the packs pooled by kind as the official dashboard pools them.
+type Credits struct {
+	Remaining float64 `json:"remaining"`
+	Used      float64 `json:"used"`
+	Total     float64 `json:"total"`
+	// Known is false when the response carried no limit to count. Unlimited
+	// is true when a pack has no cap, and the figures mean nothing then.
+	Known     bool          `json:"known"`
+	Unlimited bool          `json:"unlimited,omitempty"`
+	Groups    []CreditGroup `json:"groups,omitempty"`
+}
+
+// CreditGroup is one pool of credits: every pack of a kind summed.
+type CreditGroup struct {
+	Label string  `json:"label"`
+	Used  float64 `json:"used"`
+	// Total and Remaining are -1 while Unlimited.
+	Total       float64 `json:"total"`
+	Remaining   float64 `json:"remaining"`
+	Unlimited   bool    `json:"unlimited,omitempty"`
+	UsedPercent float64 `json:"used_percent"`
+	// Items are the packs, in the order the response lists them.
+	Items []CreditPack `json:"items,omitempty"`
+}
+
+// CreditPack is one entitlement pack: what was spent of its limit, and when
+// it expires (zero when it does not).
+type CreditPack struct {
+	Name      string  `json:"name,omitempty"`
+	Used      float64 `json:"used"`
+	Total     float64 `json:"total"`
+	Remaining float64 `json:"remaining"`
+	Unlimited bool    `json:"unlimited,omitempty"`
+	ExpiresAt int64   `json:"expires_at,omitempty"`
 }
 type object = map[string]any
 

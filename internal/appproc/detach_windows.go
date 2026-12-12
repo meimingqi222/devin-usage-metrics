@@ -1,6 +1,6 @@
 //go:build windows
 
-package devinide
+package appproc
 
 import (
 	"os/exec"

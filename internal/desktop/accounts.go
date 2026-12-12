@@ -119,13 +119,20 @@ func (a *App) liveAccount(provider string) (quota.Account, bool) {
 
 // switchSource is the store a switch writes to. Devin keeps its CLI login in
 // files that a switch can create, so a missing live CLI account must not
-// block switching; every other provider needs a login to capture first.
+// block switching; the same goes for a WorkBuddy or Trae client the user
+// signed out in, whose saved accounts are what log it back in. Every other
+// provider needs a login to capture first.
 func (a *App) switchSource(provider string) (quota.Account, bool) {
 	if live, ok := a.liveAccount(provider); ok {
 		return live, true
 	}
 	if provider == "devin" {
 		return quota.DevinCLIStoreAccount(), true
+	}
+	if accounts.SwitchClosesClient(provider) {
+		if store, ok := quota.ClientStoreAccount(provider); ok {
+			return store, true
+		}
 	}
 	return quota.Account{}, false
 }
@@ -180,10 +187,10 @@ func (a *App) openAddAccount(provider string) {
 	}
 }
 
-// switchAccount is the explicit "Switch to this account" button. Antigravity
-// and Devin confirm because the switch may restart the client.
+// switchAccount is the explicit "Switch to this account" button. A switch
+// that may close or restart the client confirms first.
 func (a *App) switchAccount(provider, id string) {
-	a.startSwitch(provider, id, provider == "antigravity" || provider == "devin")
+	a.startSwitch(provider, id, provider == "antigravity" || provider == "devin" || accounts.SwitchClosesClient(provider))
 }
 
 // requestSwitch is a click on an account name in a menu. Elsewhere a click on
@@ -228,6 +235,8 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 		a.setAccountMessage(provider, a.t("Switching Antigravity and reconnecting its language service…", "正在切换 Antigravity 并重连语言服务…"), false)
 	} else if provider == "devin" {
 		a.setAccountMessage(provider, a.t("Switching Devin CLI and desktop sign-in…", "正在切换 Devin CLI 与桌面端登录…"), false)
+	} else if accounts.SwitchClosesClient(provider) {
+		a.setAccountMessage(provider, fmt.Sprintf(a.t("Switching %s; a running client is closed and reopened…", "正在切换 %s，运行中的客户端会关闭并重新打开…"), providerTitle(provider)), false)
 	}
 	a.work("switch/"+provider, func() func() {
 		ctx := accountDiagnosticContext(a.ctx, "account_switch")
@@ -250,6 +259,13 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 			defer cancel()
 			ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "operation", "account_switch", "provider", provider)
 			err = a.accountStore.SwitchApp(ctx, provider, id, live)
+		} else if accounts.SwitchClosesClient(provider) {
+			// The client gets a grace period to exit before it is killed,
+			// and the relaunch follows the write.
+			ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+			defer cancel()
+			ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "operation", "account_switch", "provider", provider)
+			err = a.accountStore.SwitchApp(ctx, provider, id, live)
 		} else {
 			err = a.accountStore.Switch(provider, id, live)
 		}
@@ -257,7 +273,7 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 		return func() {
 			delete(a.accountUI.switching, provider)
 			if err != nil {
-				msg := a.switchError(err)
+				msg := a.switchError(provider, err)
 				a.setAccountMessage(provider, msg, true)
 				if a.accountsOpen() {
 					a.accountUI.managerMsg, a.accountUI.managerErr = msg, true
@@ -284,7 +300,16 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 
 // switchError turns the store's known switch failures into the UI language;
 // unknown errors pass through unchanged.
-func (a *App) switchError(err error) string {
+func (a *App) switchError(provider string, err error) string {
+	if errors.Is(err, accounts.ErrClientStillRunning) {
+		return fmt.Sprintf(a.t("%s is still running; close it and try the switch again.", "%s 仍在运行，请先关闭它再切换。"), providerTitle(provider))
+	}
+	if errors.Is(err, accounts.ErrClientReopenFailed) {
+		return fmt.Sprintf(a.t("The account was switched, but %s did not reopen. Open it yourself.", "账号已切换，但 %s 没有重新打开，请手动打开。"), providerTitle(provider))
+	}
+	if errors.Is(err, accounts.ErrClientExitUnconfirmed) {
+		return fmt.Sprintf(a.t("%s may still be running: its exit could not be confirmed. Close it and try the switch again.", "无法确认 %s 是否已退出，请确认它已关闭后重试。"), providerTitle(provider))
+	}
 	msg := err.Error()
 	known := []struct{ en, zh string }{
 		{"the live sign-in changed while switching", "切换期间 Agent 的登录发生了变化，请重试。"},
@@ -301,7 +326,8 @@ func (a *App) switchError(err error) string {
 		{"Devin config.json has an unexpected devin section", "Devin CLI 的 config.json 中 devin 一节不是对象，登录未被更改。请检查该文件后重试。"},
 		{"refresh the Devin session token", "Devin 会话令牌刷新失败，未做任何切换。请检查网络后重试。"},
 		{"the CLI was switched; writing the IDE sign-in failed", "CLI 已切换，但写入 Devin IDE 登录失败。请关闭 IDE 后重试切换。"},
-		{"the CLI was switched; the IDE sign-in was not", "CLI 已切换，但 Devin IDE 无法关闭，IDE 登录未变。请手动关闭 IDE 后重试。"},
+		{"the CLI was switched; the IDE sign-in was not", "CLI 已切换，但 Devin IDE 无法关闭，IDE 登录未变。请手动关闭 IDE 后重试切换。"},
+		{"the Devin IDE may still be running", "无法确认 Devin IDE 是否已退出，请确认它已关闭后重试切换。"},
 		{"the Devin IDE is still running", "Devin IDE 仍在运行，请先关闭它再切换。"},
 	}
 	if a.lang != "zh" {
@@ -356,6 +382,10 @@ func (a *App) accountsConfirm(c *ui.Context) {
 		text = fmt.Sprintf(a.t(
 			"Switch to %s? This writes both the Devin CLI login and the Devin desktop IDE sign-in; a running IDE is closed and reopened. Save any work first.",
 			"切换到 %s？这会同时写入 Devin CLI 登录和 Devin 桌面端登录；正在运行的 IDE 会关闭并重新打开。请先保存工作。"), a.accountUI.confirmWho)
+	} else if accounts.SwitchClosesClient(provider) {
+		text = fmt.Sprintf(a.t(
+			"Switch to %s? A running %s is closed and reopened to load the new sign-in. Save any work first.",
+			"切换到 %s？正在运行的 %s 会关闭并重新打开以加载新登录。请先保存工作。"), a.accountUI.confirmWho, providerTitle(provider))
 	}
 	title := fmt.Sprintf(a.t("Switch %s account", "切换 %s 账号"), providerTitle(provider))
 	if ui.AlertDialog(c, &a.accountUI.confirmOpen, title, text, a.t("Cancel", "取消"), a.t("Switch", "切换")) == 1 {

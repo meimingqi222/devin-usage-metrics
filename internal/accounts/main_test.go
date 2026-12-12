@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/meimingqi222/devin-usage-metrics/internal/appproc"
 	"github.com/meimingqi222/devin-usage-metrics/internal/devinide"
 )
 
@@ -36,6 +37,10 @@ func TestMain(m *testing.M) {
 	devinRefresh = func(context.Context, string) (DevinIDERefresh, error) {
 		return DevinIDERefresh{}, errors.New("no auth issuer in tests")
 	}
+
+	clientFind = func(context.Context, appproc.Spec) appproc.Process { return appproc.Process{} }
+	clientClose = func(context.Context, appproc.Spec, appproc.Process) error { return nil }
+	clientLaunch = func(context.Context, appproc.Process) error { return nil }
 	// Retry and poll waits keep their production durations in the binary;
 	// tests only need the state machine, not the wall-clock gaps.
 	devinAuth1RetryDelay = 0

@@ -3,6 +3,8 @@ package quota
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -25,25 +27,57 @@ func workBuddySharedAuthDir() string {
 	}
 }
 
+// workBuddyAuthPath is the file the installed client loads its login from.
 func workBuddyAuthPath(provider string) string {
-	dir := workBuddySharedAuthDir()
-	if dir == "" {
-		return ""
-	}
 	name := "workbuddy-desktop.info"
 	if provider == "workbuddyai" {
 		name = "workbuddy-desktop-ai.info"
 	}
+	// WorkBuddy 5.13 copies the login out of the shared CodeBuddy directory
+	// into its own configuration root and leaves a .migrated marker beside
+	// the copy. From then on the client reads and writes only that file, so a
+	// switch written to the shared one is never loaded. Until the copy or its
+	// marker exists, the shared file is still the login. A logout deletes the
+	// copy but leaves its own marker: the client still resolves to that file,
+	// so a saved account written there is what it loads on the next start.
+	if root := workBuddyConfigDir(provider); root != "" {
+		own := filepath.Join(root, "auth", name)
+		if exists(own) || exists(own+".migrated") || exists(workBuddyLogoutMarker(own)) {
+			return own
+		}
+	}
+	dir := workBuddySharedAuthDir()
+	if dir == "" {
+		return ""
+	}
 	return filepath.Join(dir, name)
+}
+
+// workBuddyConfigDir is the client's own configuration root.
+func workBuddyConfigDir(provider string) string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return ""
+	}
+	if provider == "workbuddyai" {
+		return filepath.Join(home, ".workbuddy-ai")
+	}
+	return filepath.Join(home, ".workbuddy")
 }
 
 func workBuddyLogoutMarker(path string) string { return path + ".logged-out" }
 
 func readWorkBuddyAccount(provider, path string) (object, error) {
+	// The marker is what the client leaves after a logout, and the login went
+	// with it. Either way nothing is signed in, so nothing is lost by writing
+	// a saved account here; a file that cannot be read is not so clear.
 	if _, err := os.Stat(workBuddyLogoutMarker(path)); err == nil {
-		return nil, errors.New("WorkBuddy is signed out")
+		return nil, fmt.Errorf("WorkBuddy is %w", ErrSignedOut)
 	}
 	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("WorkBuddy is %w", ErrSignedOut)
+	}
 	if err != nil {
 		return nil, err
 	}

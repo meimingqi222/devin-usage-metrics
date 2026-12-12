@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -578,19 +580,26 @@ func ParseGrokBilling(v, m object) Result {
 	return r
 }
 
-// antigravityModelWindows adds model-level pools the summary endpoint does
-// not list, such as Gemini 4 Argon, once per distinct pool.
+// antigravityModelWindows adds the pools the summary endpoint does not list,
+// as Gemini 4 Argon's once was, once per pool. A model's quotaInfo is the
+// window of its group that runs out first, so a model reporting a summary
+// window's figures is that window seen again, not a pool of its own. Models
+// that share figures no summary window has share a pool, and their one
+// window is named after them.
 func antigravityModelWindows(v object, have []Window) []Window {
-	seen := map[string]bool{}
-	for _, w := range have {
-		if strings.Contains(strings.ToLower(w.Label), "argon") {
-			return nil // the summary already lists this model pool
-		}
-		seen[strings.ToLower(w.Label)] = true
+	models := obj(v["models"])
+	ids := make([]string, 0, len(models))
+	for id := range models {
+		ids = append(ids, id)
 	}
-	var out []Window
-	for id, raw := range obj(v["models"]) {
-		m := obj(raw)
+	sort.Strings(ids)
+	type pool struct {
+		window Window
+		names  []string
+	}
+	var pools []pool
+	for _, id := range ids {
+		m := obj(models[id])
 		name := str(m["displayName"])
 		label := strings.ToLower(id + " " + name)
 		if !strings.Contains(label, "argon") && !strings.Contains(label, "gemini-4") && !strings.Contains(label, "gemini 4") {
@@ -601,24 +610,67 @@ func antigravityModelWindows(v object, have []Window) []Window {
 		if !ok {
 			continue
 		}
-		if name == "" {
-			name = id
-		}
 		if at := strings.Index(name, " ("); at > 0 {
 			name = name[:at]
 		}
-		if seen[strings.ToLower(name)] {
+		if name == "" {
+			name = id
+		}
+		w := Window{name, max(0, min(999, (1-frac)*100)), when(q["resetTime"])}
+		if antigravitySummaryLists(w, name, have) {
 			continue
 		}
-		key := fmt.Sprintf("%s|%.4f|%d", strings.ToLower(name), frac, when(q["resetTime"]))
-		if seen[key] {
-			continue
+		same := -1
+		for i := range pools {
+			if sameAntigravityPool(pools[i].window, w) {
+				same = i
+				break
+			}
 		}
-		seen[strings.ToLower(name)] = true
-		seen[key] = true
-		out = append(out, Window{Label: name, UsedPercent: max(0, min(999, (1-frac)*100)), ResetsAt: when(q["resetTime"])})
+		if same < 0 {
+			pools = append(pools, pool{w, []string{name}})
+		} else if !slices.Contains(pools[same].names, name) {
+			pools[same].names = append(pools[same].names, name)
+		}
+	}
+	out := make([]Window, 0, len(pools))
+	for _, p := range pools {
+		p.window.Label = antigravityPoolName(p.names)
+		out = append(out, p.window)
 	}
 	return out
+}
+
+// antigravitySummaryLists reports whether the summary already shows a
+// model's pool: a window named after the model, or one with its figures.
+func antigravitySummaryLists(w Window, model string, have []Window) bool {
+	model = strings.ToLower(model)
+	for _, s := range have {
+		if strings.Contains(strings.ToLower(s.Label), model) || sameAntigravityPool(s, w) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameAntigravityPool reports whether two windows are one pool read twice.
+// The summary and the model list are two reads a moment apart, so the share
+// used may have moved by a point. A window that has not started has no reset
+// time in one answer and the next window's in the other.
+func sameAntigravityPool(a, b Window) bool {
+	return math.Abs(a.UsedPercent-b.UsedPercent) < 1 && (a.ResetsAt == b.ResetsAt || a.ResetsAt == 0 || b.ResetsAt == 0)
+}
+
+// antigravityPoolName names a pool after the models that draw on it: one by
+// its name, two by both, and more by the first and a count.
+func antigravityPoolName(names []string) string {
+	switch len(names) {
+	case 1:
+		return names[0]
+	case 2:
+		return names[0] + ", " + names[1]
+	}
+	return fmt.Sprintf("%s +%d", names[0], len(names)-1)
 }
 
 func ParseAntigravityQuota(v object) Result {

@@ -54,10 +54,11 @@ func guardRealMachine(what string) {
 }
 
 // SwitchApp switches an app with a live desktop client: Antigravity after
-// quitting its language service/client, and Devin across both the CLI and
-// the desktop IDE. The client writes its old token on shutdown, so writing
-// the keychain first would be overwritten. Every run is logged to the
-// diagnostics log: a silent switch failure is undiagnosable.
+// quitting its language service/client, Devin across both the CLI and the
+// desktop IDE, and WorkBuddy or Trae after closing the client and reopening
+// it. The client writes its old token on shutdown, so writing the keychain
+// first would be overwritten. Every run is logged to the diagnostics log: a
+// silent switch failure is undiagnosable.
 func (s *Store) SwitchApp(ctx context.Context, provider, id string, live quota.Account) error {
 	ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "provider", provider, "target_profile", diagnosticRef(id))
 	start := time.Now()
@@ -103,6 +104,9 @@ func hasAntigravityStateDB() bool {
 func (s *Store) switchApp(ctx context.Context, provider, id string, live quota.Account) error {
 	if provider == "devin" {
 		return s.switchDevinApp(ctx, id, live)
+	}
+	if SwitchClosesClient(provider) {
+		return s.switchDesktopApp(ctx, provider, id, live)
 	}
 	if provider != "antigravity" {
 		return s.Switch(provider, id, live)

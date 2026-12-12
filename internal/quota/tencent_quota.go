@@ -384,6 +384,29 @@ func creditText(v float64) string {
 	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", v), "0"), ".")
 }
 
+// FormatCredits is a credit figure for people: whole numbers as they are, at
+// most two decimals otherwise, and thousands separated, as cockpit-tools
+// writes them.
+func FormatCredits(v float64) string {
+	text := creditText(v)
+	sign := ""
+	if strings.HasPrefix(text, "-") {
+		sign, text = "-", text[1:]
+	}
+	whole, decimals := text, ""
+	if i := strings.Index(text, "."); i >= 0 {
+		whole, decimals = text[:i], text[i:]
+	}
+	// Group from the right, over the digits alone: a separator in the string
+	// would count towards the next group's length.
+	var groups []string
+	for len(whole) > 3 {
+		groups = append([]string{whole[len(whole)-3:]}, groups...)
+		whole = whole[:len(whole)-3]
+	}
+	return sign + strings.Join(append([]string{whole}, groups...), ",") + decimals
+}
+
 func tencentActiveResource(m object) bool {
 	if m["Unlimited"] == true || m["unlimited"] == true {
 		return true

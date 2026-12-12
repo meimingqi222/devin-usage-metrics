@@ -279,10 +279,14 @@ func TestTraeCNCreditBaseProductIncludesProPlusPack(t *testing.T) {
 	}
 }
 
+// A credits-billed CN account is read as pools of credits, the way
+// cockpit-tools and the official dashboard read it: every pack counts, the
+// plan's own credits are pooled apart from what is handed out beside them,
+// and no reset time is attached, because credits do not reset.
 func TestParseTraeQuotaUsesCNCreditsModel(t *testing.T) {
-	usage := object{"user_entitlement_pack_list": []any{
+	usage := object{"is_credits_billing": true, "user_entitlement_pack_list": []any{
 		object{"product_type": float64(100), "display_desc": "CNExpress", "usage": object{"credits_amount": float64(250)}, "entitlement_base_info": object{"product_type": float64(100), "quota": object{"credits_limit": float64(1000)}, "end_time": float64(1800000000)}},
-		object{"product_type": float64(2), "usage": object{"credits_amount": float64(50)}, "entitlement_base_info": object{"product_type": float64(2), "quota": object{"credits_limit": float64(200)}}},
+		object{"product_type": float64(2), "display_desc": "check-in", "usage": object{"credits_amount": float64(50)}, "entitlement_base_info": object{"product_type": float64(2), "quota": object{"credits_limit": float64(200)}}},
 	}}
 	result := parseTraeQuota(usage, object{}, object{}, true)
 	if len(result.Windows) != 2 {
@@ -291,8 +295,133 @@ func TestParseTraeQuotaUsesCNCreditsModel(t *testing.T) {
 	if result.Windows[0].Label != "Member credits" || result.Windows[0].UsedPercent != 25 || result.Windows[1].Label != "Bonus credits" || result.Windows[1].UsedPercent != 25 {
 		t.Fatalf("windows = %#v", result.Windows)
 	}
-	if result.Extra != "900 / 1200 credits" || result.ExtraKind != ExtraBalance {
-		t.Fatalf("result = %#v", result)
+	for _, w := range result.Windows {
+		if w.ResetsAt != 0 {
+			t.Fatalf("%q carries a reset time; credits do not reset", w.Label)
+		}
+	}
+	credits := result.Credits
+	if credits == nil || !credits.Known || credits.Remaining != 900 || credits.Total != 1200 || credits.Used != 300 {
+		t.Fatalf("credits = %#v", credits)
+	}
+	if len(credits.Groups) != 2 {
+		t.Fatalf("groups = %#v", credits.Groups)
+	}
+	member, bonus := credits.Groups[0], credits.Groups[1]
+	if member.Label != "Member credits" || member.Used != 250 || member.Total != 1000 || member.Remaining != 750 || member.UsedPercent != 25 ||
+		len(member.Items) != 1 || member.Items[0].Name != "CNExpress" || member.Items[0].ExpiresAt != 1800000000 {
+		t.Fatalf("member pool = %#v", member)
+	}
+	if bonus.Label != "Bonus credits" || bonus.Used != 50 || bonus.Total != 200 || bonus.Remaining != 150 ||
+		len(bonus.Items) != 1 || bonus.Items[0].Name != "check-in" || bonus.Items[0].ExpiresAt != 0 {
+		t.Fatalf("bonus pool = %#v", bonus)
+	}
+	// A credit balance is not an overage balance: the extra line is left to
+	// what it names.
+	if result.Extra != "" || result.ExtraKind != "" {
+		t.Fatalf("a credit balance was filed as an extra figure: %#v", result)
+	}
+}
+
+func creditPack(productType, limit, used float64) object {
+	return object{
+		"entitlement_base_info": object{"product_type": productType, "quota": object{"credits_limit": limit}},
+		"usage":                 object{"credits_amount": used},
+	}
+}
+
+// The totals follow cockpit-tools: a pack never goes below zero remaining,
+// hidden and spent packs count, a cap of -1 is unlimited, and a cap of zero
+// is no cap at all.
+func TestTraeCreditsMatchCockpitTools(t *testing.T) {
+	billed := func(packs ...any) object {
+		return object{"code": 0, "is_credits_billing": true, "user_entitlement_pack_list": packs}
+	}
+	cases := []struct {
+		name                   string
+		packs                  []any
+		remaining, used, total float64
+		known, unlimited       bool
+	}{
+		{"balance", []any{creditPack(1, 100, 125), creditPack(2, 50, 12.5)}, 37.5, 137.5, 150, true, false},
+		{"exhausted", []any{creditPack(1, 100, 100)}, 0, 100, 100, true, false},
+		{"unlimited", []any{creditPack(1, -1, 10)}, 0, 0, 0, true, true},
+		{"a hidden, spent pack still counts", append([]any{creditPack(2, 50, 0)}, func() object {
+			pack := creditPack(0, 30, 30)
+			pack["is_hide"] = true
+			pack["status"] = float64(0)
+			return pack
+		}()), 50, 30, 80, true, false},
+		{"a zero cap is no cap", []any{creditPack(2, 50, 5), creditPack(2, 0, 7)}, 45, 5, 50, true, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			credits := traeCredits(billed(c.packs...), true)
+			if credits == nil || credits.Known != c.known || credits.Unlimited != c.unlimited {
+				t.Fatalf("credits = %#v", credits)
+			}
+			if c.unlimited {
+				return
+			}
+			if credits.Remaining != c.remaining || credits.Used != c.used || credits.Total != c.total {
+				t.Fatalf("credits = %#v, want remaining %v used %v total %v", credits, c.remaining, c.used, c.total)
+			}
+		})
+	}
+
+	t.Run("not credits billing", func(t *testing.T) {
+		for _, usage := range []object{
+			{}, {"code": 0},
+			{"is_credits_billing": false, "user_entitlement_pack_list": []any{creditPack(2, 50, 5)}},
+		} {
+			if traeCredits(usage, false) != nil {
+				t.Fatalf("%#v was read as credits billing", usage)
+			}
+		}
+	})
+
+	t.Run("an unlimited pool", func(t *testing.T) {
+		credits := traeCredits(billed(creditPack(1, -1, 10), creditPack(2, 50, 20)), true)
+		if len(credits.Groups) != 2 {
+			t.Fatalf("groups = %#v", credits.Groups)
+		}
+		member := credits.Groups[0]
+		if !member.Unlimited || member.Used != 0 || member.Total != -1 || member.Remaining != -1 || member.UsedPercent != 0 {
+			t.Fatalf("member pool = %#v", member)
+		}
+		if bonus := credits.Groups[1]; bonus.Used != 20 || bonus.Total != 50 || bonus.Remaining != 30 || bonus.UsedPercent != 40 {
+			t.Fatalf("bonus pool = %#v", bonus)
+		}
+	})
+
+	t.Run("a pool with nothing in it is not shown", func(t *testing.T) {
+		credits := traeCredits(billed(creditPack(0, 0, 0), creditPack(2, 50, 50)), true)
+		if len(credits.Groups) != 1 || credits.Groups[0].Label != "Bonus credits" {
+			t.Fatalf("groups = %#v", credits.Groups)
+		}
+		if windows := traeCreditsWindows(credits, true, 0); len(windows) != 1 || windows[0].Label != "Bonus credits" || windows[0].UsedPercent != 100 || windows[0].ResetsAt != 0 {
+			t.Fatalf("windows = %#v", windows)
+		}
+	})
+}
+
+// International Trae bills in credits too since 3.6. It is one balance that
+// renews with the plan period, without the CN pools.
+func TestParseTraeQuotaInternationalCreditsBilling(t *testing.T) {
+	reset := time.Now().Add(72 * time.Hour).Unix()
+	usage := object{"is_credits_billing": true, "user_entitlement_pack_list": []any{
+		object{"status": 1, "entitlement_base_info": object{"product_type": 6, "end_time": reset, "quota": object{"credits_limit": 200}}, "usage": object{"credits_amount": 50}},
+		object{"status": 1, "entitlement_base_info": object{"product_type": 2, "quota": object{"credits_limit": 200}}, "usage": object{"credits_amount": 50}},
+	}}
+	result := parseTraeQuota(usage, object{}, object{}, false)
+	if result.Credits == nil || result.Credits.Remaining != 300 || result.Credits.Total != 400 || result.Credits.Groups != nil {
+		t.Fatalf("credits = %#v", result.Credits)
+	}
+	if len(result.Windows) != 1 || result.Windows[0].Label != "Credits" || result.Windows[0].UsedPercent != 25 || result.Windows[0].ResetsAt != reset+1 {
+		t.Fatalf("windows = %#v", result.Windows)
+	}
+	if result.Extra != "" || result.ExtraKind != "" {
+		t.Fatalf("a credit balance was filed as an extra figure: %#v", result)
 	}
 }
 
@@ -656,3 +785,63 @@ func TestTraeLoginDocumentDropsMaskedEmail(t *testing.T) {
 		t.Fatalf("placeholder email kept: %q", doc["email"])
 	}
 }
+
+func TestFormatCreditsGroupsThousands(t *testing.T) {
+	cases := map[float64]string{
+		0: "0", 87.388: "87.39", 500: "500", 999.994: "999.99",
+		1000: "1,000", 3012.612: "3,012.61", 3623: "3,623", 1234567.5: "1,234,567.5", -1: "-1",
+	}
+	for value, want := range cases {
+		if got := FormatCredits(value); got != want {
+			t.Errorf("FormatCredits(%v) = %q, want %q", value, got, want)
+		}
+	}
+}
+
+// The shape a free CN account really returns: the plan pack carries no credit
+// limit, so there is no member pool at all, and the balance is what was
+// handed out beside the plan: a monthly gift and a row of check-in packs that
+// end one a day. A spent pack is not left out of the total.
+func TestParseTraeQuotaReadsACNAccountsHandedOutCredits(t *testing.T) {
+	packs := []any{
+		object{"status": float64(0), "display_desc": "rebate", "entitlement_base_info": object{"product_type": float64(2), "quota": object{"credits_limit": float64(23)}, "end_time": float64(1800000000)}, "usage": object{"credits_amount": float64(23)}},
+		object{"status": float64(1), "display_desc": "free", "entitlement_base_info": object{"product_type": float64(0), "quota": object{"solo_agent_parallel_limit": float64(2)}}},
+		object{"status": float64(1), "display_desc": "monthly gift", "entitlement_base_info": object{"product_type": float64(2), "quota": object{"credits_limit": float64(500)}, "end_time": float64(1800000000)}, "usage": object{}},
+	}
+	spent := []float64{100, 100, 87.388, 0}
+	for i, used := range spent {
+		pack := creditPack(2, 100, used)
+		pack["display_desc"] = "check-in"
+		pack["entitlement_base_info"].(object)["end_time"] = float64(1790000000 + int64(i)*86400)
+		packs = append(packs, pack)
+	}
+	result := parseTraeQuota(object{"is_credits_billing": true, "user_entitlement_pack_list": packs}, object{}, object{}, true)
+	credits := result.Credits
+	if credits == nil || !near(credits.Remaining, 612.612) || !near(credits.Used, 310.388) || !near(credits.Total, 923) {
+		t.Fatalf("credits = %#v", credits)
+	}
+	if len(credits.Groups) != 1 || credits.Groups[0].Label != "Bonus credits" {
+		t.Fatalf("groups = %#v, want the handed-out credits alone", credits.Groups)
+	}
+	bonus := credits.Groups[0]
+	if !near(bonus.Used, 310.388) || !near(bonus.Total, 923) || len(bonus.Items) != 6 {
+		t.Fatalf("bonus pool = %#v", bonus)
+	}
+	// In the response's order: the rebate, the monthly gift, the check-ins.
+	for i, want := range []float64{23, 0, 100, 100, 87.388, 0} {
+		if !near(bonus.Items[i].Used, want) {
+			t.Fatalf("pack %d used %v, want %v", i, bonus.Items[i].Used, want)
+		}
+	}
+	if bonus.Items[0].Remaining != 0 || !near(bonus.Items[4].Remaining, 12.612) || bonus.Items[1].Remaining != 500 {
+		t.Fatalf("pack remaining = %v / %v / %v", bonus.Items[0].Remaining, bonus.Items[4].Remaining, bonus.Items[1].Remaining)
+	}
+	if bonus.Items[0].ExpiresAt != 1800000000 || bonus.Items[2].ExpiresAt != 1790000000 || bonus.Items[5].ExpiresAt != 1790000000+3*86400 {
+		t.Fatalf("expiry = %v / %v / %v", bonus.Items[0].ExpiresAt, bonus.Items[2].ExpiresAt, bonus.Items[5].ExpiresAt)
+	}
+	if len(result.Windows) != 1 || result.Windows[0].Label != "Bonus credits" || result.Windows[0].ResetsAt != 0 {
+		t.Fatalf("windows = %#v", result.Windows)
+	}
+}
+
+func near(got, want float64) bool { return got-want < 1e-9 && want-got < 1e-9 }

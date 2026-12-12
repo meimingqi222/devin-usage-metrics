@@ -548,67 +548,118 @@ func traeCNCreditBaseProduct(product int64) bool {
 	return false
 }
 
-// CN's newer credits model is separate from basic/fast-request usage. The
-// official dashboard counts hidden and inactive packs in the totals.
-func traeCreditWindows(packs []object) ([]Window, float64, float64, bool) {
-	type aggregate struct {
-		total, remain, used float64
-		unlimited, evidence bool
-		reset               int64
+// traeCreditPack is one pack as the credits model sees it. A cap of -1 is
+// unlimited, and a missing cap is not zero: the pack then only reports what
+// was spent of it.
+func traeCreditPack(pack object) CreditPack {
+	limit, hasLimit := traePackCreditLimit(pack)
+	base := traeObject(pack["entitlement_base_info"])
+	item := CreditPack{
+		Name:      firstString(pack, "display_desc"),
+		Used:      traePackCreditUsage(pack),
+		ExpiresAt: traeNormalizeTimestamp(int64(numberValue(base["end_time"]))),
 	}
-	groups := map[bool]*aggregate{true: {}, false: {}}
+	if item.Name == "" {
+		item.Name = firstString(pack, "entitlement_id")
+	}
+	if item.Name == "" {
+		item.Name = firstString(base, "entitlement_id")
+	}
+	switch {
+	case hasLimit && limit == -1:
+		item.Unlimited, item.Total, item.Remaining, item.Used = true, -1, -1, 0
+	case hasLimit:
+		item.Total = math.Max(0, limit)
+		item.Remaining = math.Max(0, item.Total-traePackCreditUsage(pack))
+	}
+	return item
+}
+
+// traeCredits pools the credit packs of an account billed in credits, the
+// way cockpit-tools and the official dashboard do. Every pack counts towards
+// the total, hidden or spent or not; a pack with no cap makes the balance
+// unlimited. CN's dashboard also pools the packs by kind: the plan's own
+// credits, and everything handed out beside them. nil when the account is
+// not billed in credits.
+func traeCredits(usage object, preferCN bool) *Credits {
+	packs := traeUsagePacks(usage)
+	if len(packs) == 0 {
+		return nil
+	}
+	evidence := false
+	for _, pack := range packs {
+		evidence = evidence || traePackHasCreditEvidence(pack)
+	}
+	if !traeUsageHasCreditsBilling(usage) && !(preferCN && evidence) {
+		return nil
+	}
+	out := &Credits{}
+	for _, pack := range packs {
+		limit, hasLimit := traePackCreditLimit(pack)
+		used := traePackCreditUsage(pack)
+		switch {
+		case hasLimit && limit == -1:
+			out.Known, out.Unlimited = true, true
+		case hasLimit && limit > 0:
+			out.Known = true
+			out.Total += limit
+			out.Remaining += math.Max(limit-used, 0)
+		}
+		if hasLimit && limit != 0 {
+			out.Used += used
+		}
+	}
+	if !preferCN || !evidence {
+		return out
+	}
+	member, bonus := CreditGroup{Label: "Member credits"}, CreditGroup{Label: "Bonus credits"}
 	for _, pack := range packs {
 		if !traePackHasCreditEvidence(pack) {
 			continue
 		}
-		base := traeCNCreditBaseProduct(traePackProductType(pack))
-		group := groups[base]
-		group.evidence = true
-		limit, hasLimit := traePackCreditLimit(pack)
-		used := traePackCreditUsage(pack)
-		unlimited := hasLimit && limit == -1
-		total := 0.0
-		remain := 0.0
-		if unlimited {
-			group.unlimited = true
-		} else if hasLimit {
-			total = math.Max(0, limit)
-			remain = math.Max(0, limit-used)
+		item := traeCreditPack(pack)
+		group := &bonus
+		if traeCNCreditBaseProduct(traePackProductType(pack)) {
+			group = &member
 		}
-		group.total += total
-		group.remain += remain
-		if !unlimited {
-			group.used += math.Max(0, used)
-		}
-		if reset := traePackResetAt(pack); reset > time.Now().Unix() && (group.reset == 0 || reset < group.reset) {
-			group.reset = reset
-		}
+		group.Total += item.Total
+		group.Remaining += item.Remaining
+		group.Used += item.Used
+		group.Unlimited = group.Unlimited || item.Unlimited
+		group.Items = append(group.Items, item)
 	}
-	var windows []Window
-	var totalAll, remainAll float64
-	for _, item := range []struct {
-		base  bool
-		label string
-	}{
-		{true, "Member credits"},
-		{false, "Bonus credits"},
-	} {
-		group := groups[item.base]
-		if !group.evidence || !group.unlimited && group.total <= 0 {
+	for _, group := range []CreditGroup{member, bonus} {
+		// A pool with nothing to spend is not shown, as on the dashboard.
+		if !group.Unlimited && group.Total <= 0 {
 			continue
 		}
-		usedPercent := 0.0
-		if !group.unlimited && group.total > 0 {
-			usedPercent = math.Max(0, math.Min(100, group.used/group.total*100))
+		if group.Unlimited {
+			group.Used, group.Total, group.Remaining = 0, -1, -1
+		} else if group.Total > 0 {
+			group.UsedPercent = math.Max(0, math.Min(100, group.Used/group.Total*100))
 		}
-		windows = append(windows, Window{Label: item.label, UsedPercent: usedPercent, ResetsAt: group.reset})
-		if !group.unlimited {
-			totalAll += group.total
-			remainAll += group.remain
-		}
+		out.Groups = append(out.Groups, group)
 	}
-	evidence := groups[true].evidence || groups[false].evidence
-	return windows, totalAll, remainAll, evidence
+	return out
+}
+
+// traeCreditsWindows are the bars other views draw for a credits balance: one
+// per pool on CN, and none when there is no pool. Credits do not reset: a
+// pack ends and the next one is a different pack. An international balance
+// is one bar that renews with the plan period.
+func traeCreditsWindows(credits *Credits, preferCN bool, planReset int64) []Window {
+	if preferCN {
+		windows := make([]Window, 0, len(credits.Groups))
+		for _, group := range credits.Groups {
+			windows = append(windows, Window{Label: group.Label, UsedPercent: group.UsedPercent})
+		}
+		return windows
+	}
+	used := 0.0
+	if !credits.Unlimited && credits.Total > 0 {
+		used = math.Max(0, math.Min(100, credits.Used/credits.Total*100))
+	}
+	return []Window{{Label: "Credits", UsedPercent: used, ResetsAt: planReset}}
 }
 
 func parseTraeQuota(usage, entitlement, doc object, preferCN bool) Result {
@@ -655,6 +706,11 @@ func parseTraeQuota(usage, entitlement, doc object, preferCN bool) Result {
 		label = "Usage"
 	}
 
+	// Credits billing replaces the request and dollar quotas altogether.
+	if credits := traeCredits(usage, preferCN); credits != nil {
+		return Result{Plan: strings.ToLower(plan), Credits: credits, Windows: traeCreditsWindows(credits, preferCN, reset)}
+	}
+
 	fastUsed, fastLimit, fastEvidence := traeFastRequestUsage(candidates)
 	if preferCN && fastEvidence {
 		if fastLimit == -1 {
@@ -666,16 +722,6 @@ func parseTraeQuota(usage, entitlement, doc object, preferCN bool) Result {
 		}
 	}
 	windows := []Window{{Label: label, UsedPercent: usedPercent, ResetsAt: reset}}
-
-	if preferCN {
-		if creditWindows, creditTotal, creditRemain, creditEvidence := traeCreditWindows(candidates); creditEvidence && len(creditWindows) > 0 {
-			extra := ""
-			if creditTotal > 0 {
-				extra = creditText(creditRemain) + " / " + creditText(creditTotal) + " credits"
-			}
-			return Result{Plan: strings.ToLower(plan), Extra: extra, ExtraKind: ExtraBalance, Windows: creditWindows}
-		}
-	}
 
 	bonusQuota, hasBonusQuota := traePackBonusQuota(selected)
 	if hasBonusQuota && bonusQuota > 0 {

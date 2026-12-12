@@ -2,6 +2,7 @@ package desktop
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -113,15 +114,83 @@ func TestQuotaCardKeepsAddEntryAndNamesPreview(t *testing.T) {
 func TestSwitchErrorsReadInChinese(t *testing.T) {
 	a := accountFixture(t)
 	a.lang = "zh"
-	if got := a.switchError(errors.New("the live sign-in changed while switching; try again")); got != "切换期间 Agent 的登录发生了变化，请重试。" {
+	if got := a.switchError("antigravity", errors.New("the live sign-in changed while switching; try again")); got != "切换期间 Agent 的登录发生了变化，请重试。" {
 		t.Fatalf("switch error not translated: %q", got)
 	}
-	if got := a.switchError(errors.New("something new")); got != "something new" {
+	if got := a.switchError("workbuddy", errors.New("something new")); got != "something new" {
 		t.Fatalf("unknown error changed: %q", got)
 	}
+	// A client that would not close names itself in both languages.
+	running := fmt.Errorf("WorkBuddy %w", accounts.ErrClientStillRunning)
+	if got := a.switchError("workbuddy", running); got != "WorkBuddy 仍在运行，请先关闭它再切换。" {
+		t.Fatalf("running client error not translated: %q", got)
+	}
+	reopened := fmt.Errorf("%w: the account was switched, but Trae CN did not reopen", accounts.ErrClientReopenFailed)
+	if got := a.switchError("traecn", reopened); got != "账号已切换，但 Trae CN 没有重新打开，请手动打开。" {
+		t.Fatalf("reopen error not translated: %q", got)
+	}
+	// An exit nobody could confirm is not reported as a client still running.
+	unconfirmed := fmt.Errorf("WorkBuddy %w", accounts.ErrClientExitUnconfirmed)
+	if got := a.switchError("workbuddy", unconfirmed); got != "无法确认 WorkBuddy 是否已退出，请确认它已关闭后重试。" {
+		t.Fatalf("unconfirmed exit error not translated: %q", got)
+	}
 	a.lang = "en"
-	if got := a.switchError(errors.New("the live sign-in changed while switching; try again")); got != "the live sign-in changed while switching; try again" {
+	if got := a.switchError("antigravity", errors.New("the live sign-in changed while switching; try again")); got != "the live sign-in changed while switching; try again" {
 		t.Fatalf("English error changed: %q", got)
+	}
+	if got := a.switchError("workbuddy", running); got != "WorkBuddy is still running; close it and try the switch again." {
+		t.Fatalf("English running client error changed: %q", got)
+	}
+	if got := a.switchError("workbuddy", unconfirmed); got != "WorkBuddy may still be running: its exit could not be confirmed. Close it and try the switch again." {
+		t.Fatalf("English unconfirmed exit error changed: %q", got)
+	}
+	// The IDE switch wraps the same refusals around its own name.
+	a.lang = "zh"
+	ide := errors.New("the Devin IDE may still be running: its exit could not be confirmed; close it and try the switch again")
+	if got := a.switchError("devin", ide); got != "无法确认 Devin IDE 是否已退出，请确认它已关闭后重试切换。" {
+		t.Fatalf("unconfirmed IDE exit error not translated: %q", got)
+	}
+}
+
+// TestSwitchReachesASignedOutClientsStore pins that a WorkBuddy the user
+// signed out in can still be switched: it has no live account, and a switch
+// used to stop at "sign in first". Its saved accounts are what log it back
+// in, so the client's own store stands in for the live account.
+func TestSwitchReachesASignedOutClientsStore(t *testing.T) {
+	a := accountFixture(t)
+	if _, ok := a.switchSource("workbuddy"); ok {
+		t.Fatal("WorkBuddy was never launched here, yet offered a store")
+	}
+	// A provider with no entry in the roster and no client store.
+	if _, ok := a.switchSource("opencode"); ok {
+		t.Fatal("a provider without a client store offered one")
+	}
+	a.startSwitch("workbuddy", "wb-target", true)
+	if a.accountUI.confirmOpen {
+		t.Fatal("a client that keeps no store here reached the confirmation")
+	}
+	if got := a.accountUI.message["workbuddy"].text; got != "Sign in to this agent first; no live account was detected." {
+		t.Fatalf("a provider without a store did not say why: %q", got)
+	}
+
+	// Signed out in the client: the login is gone, its markers are not.
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := filepath.Join(home, ".workbuddy", "auth")
+	if err := os.MkdirAll(auth, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"workbuddy-desktop.info.migrated", "workbuddy-desktop.info.logged-out"} {
+		if err := os.WriteFile(filepath.Join(auth, name), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.profiles = append(a.profiles, accounts.Profile{ID: "wb-target", Provider: "workbuddy", Label: "second", Writable: true})
+	a.startSwitch("workbuddy", "wb-target", true)
+	if !a.accountUI.confirmOpen || a.accountUI.confirmID != "wb-target" {
+		t.Fatalf("switching a signed-out client did not reach the confirmation: %q", a.accountUI.message["workbuddy"].text)
 	}
 }
 

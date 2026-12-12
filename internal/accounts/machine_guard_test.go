@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/meimingqi222/devin-usage-metrics/internal/appproc"
 	"github.com/meimingqi222/devin-usage-metrics/internal/devinide"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 )
@@ -35,6 +36,9 @@ func TestEveryMachineHookIsStubbed(t *testing.T) {
 		{"devinInject", devinInject, devinide.Inject},
 		{"devinLaunch", devinLaunch, devinide.Launch},
 		{"devinRefresh", devinRefresh, RefreshDevinIDE},
+		{"clientFind", clientFind, findClient},
+		{"clientClose", clientClose, closeClient},
+		{"clientLaunch", clientLaunch, launchClient},
 	}
 	for _, pair := range pairs {
 		if reflect.ValueOf(pair.hook).Pointer() == reflect.ValueOf(pair.real).Pointer() {
@@ -56,6 +60,9 @@ func TestRealMachineHooksRefuseToRunUnderTest(t *testing.T) {
 		"languageServers":    func() { listLanguageServers(context.Background(), antigravityApp{}) },
 		"sweepOrphans":       func() { sweepOrphanLanguageServers(context.Background(), antigravityApp{}) },
 		"waitAntigravity":    func() { waitAntigravityRunning(context.Background(), 0) },
+		"clientFind":         func() { findClient(context.Background(), clientSpec("workbuddy")) },
+		"clientClose":        func() { _ = closeClient(context.Background(), appproc.Spec{}, appproc.Process{}) },
+		"clientLaunch":       func() { _ = launchClient(context.Background(), appproc.Process{}) },
 	}
 	for name, call := range cases {
 		func() {

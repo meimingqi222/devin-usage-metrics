@@ -688,11 +688,12 @@ func (s *Store) Switch(provider, id string, live quota.Account) error {
 	}
 	before, err := live.CredentialDoc()
 	// A Devin switch must create the CLI's first login even when nothing is
-	// signed in there yet. Every other store needs a live document to
-	// capture and to compare-and-swap against.
+	// signed in there yet, and a WorkBuddy or Trae client the user signed out
+	// in is logged back in the same way. Every other store needs a live
+	// document to capture and to compare-and-swap against.
 	missingBefore := false
 	if err != nil {
-		if provider != "devin" || live.CredentialKind() != "devin-cli" {
+		if !firstLogin(provider, live, err) {
 			return fmt.Errorf("read the current sign-in: %w", err)
 		}
 		before, missingBefore = map[string]any{}, true

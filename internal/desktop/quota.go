@@ -31,6 +31,9 @@ type quotaUIState struct {
 	resetResult string
 	// selectedAccount maps provider -> selected account.Key in tabbed multi-account view.
 	selectedAccount map[string]string
+	// creditDetails maps an account's credit pool -> whether its packs are
+	// listed under it.
+	creditDetails map[string]bool
 }
 
 func providerName(provider string) string {
@@ -115,16 +118,19 @@ func quotaAlert(r quota.Result) bool {
 // model and translate only their window part.
 func (a *App) windowLabel(label string) string {
 	names := map[string][2]string{
-		"5h":            {"5-hour window", "5 小时窗口"},
-		"5-hour":        {"5-hour window", "5 小时窗口"},
-		"7d":            {"7-day window", "7 天窗口"},
-		"7-day":         {"7-day window", "7 天窗口"},
-		"7d OAuth apps": {"7-day · OAuth apps", "7 天 · OAuth 应用"},
-		"7d Opus":       {"7-day · Opus", "7 天 · Opus"},
-		"7d Sonnet":     {"7-day · Sonnet", "7 天 · Sonnet"},
-		"Daily":         {"Daily quota", "日配额"},
-		"Weekly":        {"Weekly quota", "周配额"},
-		"Monthly":       {"Monthly quota", "月配额"},
+		"5h":             {"5-hour window", "5 小时窗口"},
+		"5-hour":         {"5-hour window", "5 小时窗口"},
+		"7d":             {"7-day window", "7 天窗口"},
+		"7-day":          {"7-day window", "7 天窗口"},
+		"7d OAuth apps":  {"7-day · OAuth apps", "7 天 · OAuth 应用"},
+		"7d Opus":        {"7-day · Opus", "7 天 · Opus"},
+		"7d Sonnet":      {"7-day · Sonnet", "7 天 · Sonnet"},
+		"Daily":          {"Daily quota", "日配额"},
+		"Weekly":         {"Weekly quota", "周配额"},
+		"Monthly":        {"Monthly quota", "月配额"},
+		"Credits":        {"Credits", "积分"},
+		"Member credits": {"Member credits", "会员积分"},
+		"Bonus credits":  {"Bonus credits", "奖励积分"},
 	}
 	if n, ok := names[label]; ok {
 		return a.t(n[0], n[1])
@@ -529,25 +535,29 @@ func (a *App) singleAccountBody(c *ui.Context, ar accountResult) {
 		return
 	}
 	r := ar.result
-	ui.Column(c).Gap(8).Children(func() {
-		for _, w := range r.Windows {
-			a.quotaWindow(c, w)
-		}
-		switch {
-		case len(r.Windows) == 0 && r.Plan == "API MODE":
-			ui.Row(c).Gap(6).Padding(4, 0).AlignItems(ui.Center).Children(func() {
-				ui.Icon(c, checkIcon).Size(12, 12).TextColor(quotaGreen)
-				ui.Text(c, a.t("Pay-as-you-go API · no window limits", "按量直连模式 · 无窗口速率限制")).FontSize(11.5).TextColor(t.TextMuted)
-			})
-		case len(r.Windows) == 0 && a.busy["quota"]:
-			ui.Row(c).Gap(6).Padding(4, 0).AlignItems(ui.Center).Children(func() {
-				ui.Spinner(c)
-				ui.Text(c, a.t("Querying quota…", "正在查询配额…")).FontSize(11.5).TextColor(t.TextMuted)
-			})
-		case len(r.Windows) == 0:
-			ui.Text(c, a.t("No record", "无记录")).FontSize(11.5).TextColor(faintText)
-		}
-	})
+	if r.Credits != nil {
+		a.creditsBody(c, ar.account.Key, *r.Credits)
+	} else {
+		ui.Column(c).Gap(8).Children(func() {
+			for _, w := range r.Windows {
+				a.quotaWindow(c, w)
+			}
+			switch {
+			case len(r.Windows) == 0 && r.Plan == "API MODE":
+				ui.Row(c).Gap(6).Padding(4, 0).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, checkIcon).Size(12, 12).TextColor(quotaGreen)
+					ui.Text(c, a.t("Pay-as-you-go API · no window limits", "按量直连模式 · 无窗口速率限制")).FontSize(11.5).TextColor(t.TextMuted)
+				})
+			case len(r.Windows) == 0 && a.busy["quota"]:
+				ui.Row(c).Gap(6).Padding(4, 0).AlignItems(ui.Center).Children(func() {
+					ui.Spinner(c)
+					ui.Text(c, a.t("Querying quota…", "正在查询配额…")).FontSize(11.5).TextColor(t.TextMuted)
+				})
+			case len(r.Windows) == 0:
+				ui.Text(c, a.t("No record", "无记录")).FontSize(11.5).TextColor(faintText)
+			}
+		})
+	}
 	if r.Extra == "" && r.Stale == "" && r.Reset == nil {
 		return
 	}
@@ -615,6 +625,134 @@ func (a *App) quotaWindow(c *ui.Context, w quota.Window) {
 			p.Fill(r, color, 1.5)
 		})
 	})
+}
+
+// creditsBody is the body of a card for an account billed in credits, as
+// Trae is. It follows cockpit-tools' credits summary: what is left on top,
+// then each pool with what was spent of it over a bar, and its packs on
+// request. Nothing says when it resets, because credits do not reset: a pack
+// ends, and the next one is a different pack.
+func (a *App) creditsBody(c *ui.Context, accountKey string, credits quota.Credits) {
+	t := c.Theme()
+	faintText := faint(t)
+	left, leftColor := "--", t.Text
+	switch {
+	case !credits.Known:
+		leftColor = faintText
+	case credits.Unlimited:
+		left, leftColor = a.t("Unlimited", "无限额度"), quotaGreen
+	default:
+		left = quota.FormatCredits(credits.Remaining)
+	}
+	ui.Column(c).Gap(2).Children(func() {
+		ui.Text(c, a.t("Credits left", "剩余积分")).FontSize(11).TextColor(faintText)
+		ui.Text(c, left).FontSize(20).FontWeight(700).FontFeatures("tnum").TextColor(leftColor)
+	})
+	if len(credits.Groups) == 0 {
+		ui.Text(c, a.t("No record", "无记录")).FontSize(11.5).TextColor(faintText)
+	}
+	for _, group := range credits.Groups {
+		a.creditGroup(c, accountKey, group)
+	}
+}
+
+// creditGroup is one pool of credits: its name, what was spent of it and a
+// bar. A pool of several packs, or one that is named, opens on a click and
+// lists them.
+func (a *App) creditGroup(c *ui.Context, accountKey string, group quota.CreditGroup) {
+	t := c.Theme()
+	faintText := faint(t)
+	details := len(group.Items) > 1 || len(group.Items) == 1 && group.Items[0].Name != ""
+	key := accountKey + "/" + group.Label
+	open := a.quotaUI.creditDetails[key]
+	color := quotaColor(group.UsedPercent)
+	chevron, whole := "▸", t.TextMuted
+	if open {
+		chevron, whole = "▾", t.Text
+	}
+	header := func() {
+		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
+			if details {
+				ui.Text(c, chevron).FontSize(10).FixedLineHeight(14).TextColor(faintText)
+			}
+			ui.Text(c, a.windowLabel(group.Label)).FontSize(11.5).FontWeight(500).TextColor(whole).Grow(1).MinWidth(0).SingleLine()
+			if details {
+				ui.Text(c, fmt.Sprintf("(%d)", len(group.Items))).FontSize(10.5).FontFeatures("tnum").TextColor(faintText)
+			}
+			ui.Text(c, a.creditFigure(group.Used, group.Total, group.Unlimited)).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(color).NoWrap()
+		})
+	}
+	ui.Column(c).Gap(3).Children(func() {
+		if details {
+			toggle := ui.ButtonBase(c.Key("credits/" + key)).FillWidth().Children(header)
+			if toggle.Hovered() {
+				toggle.Background(t.SurfaceHover)
+			}
+			if toggle.Clicked() {
+				if a.quotaUI.creditDetails == nil {
+					a.quotaUI.creditDetails = map[string]bool{}
+				}
+				a.quotaUI.creditDetails[key] = !open
+			}
+		} else {
+			header()
+		}
+		rail := color
+		if group.UsedPercent <= 0 {
+			rail = faintText
+		}
+		ui.Box(c).FillWidth().Height(3).Radius(1.5).Background(ui.Hex("#1c212c")).Draw(func(p *ui.Painter, r ui.Rect) {
+			r.W *= float32(math.Max(0, math.Min(1, group.UsedPercent/100)))
+			p.Fill(r, rail, 1.5)
+		})
+		if open && details {
+			ui.Column(c).Gap(4).Padding(2, 0, 0, 14).Children(func() {
+				for _, item := range group.Items {
+					a.creditPackRow(c, item)
+				}
+			})
+		}
+	})
+}
+
+// creditPackRow is one pack of a pool: its name, what was spent of it, and
+// when it ends.
+func (a *App) creditPackRow(c *ui.Context, item quota.CreditPack) {
+	t := c.Theme()
+	faintText := faint(t)
+	remaining := 100.0
+	if !item.Unlimited && item.Total > 0 {
+		remaining = math.Max(0, math.Min(100, item.Remaining/item.Total*100))
+	}
+	name := item.Name
+	if name == "" {
+		name = a.t("Credits", "积分")
+	}
+	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, name).FontSize(11).TextColor(t.TextMuted).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(item.Name)
+		ui.Text(c, a.creditFigure(item.Used, item.Total, item.Unlimited)).FontSize(11).FontFeatures("tnum").TextColor(quotaColor(100 - remaining)).NoWrap()
+		ui.Text(c, a.creditExpiry(item.ExpiresAt)).FontSize(10.5).FontFeatures("tnum").TextColor(faintText).NoWrap()
+	})
+}
+
+// creditFigure is what was spent of a limit, "used / total", or that there
+// is no limit.
+func (a *App) creditFigure(used, total float64, unlimited bool) string {
+	if unlimited {
+		return a.t("Unlimited", "无限额度")
+	}
+	return quota.FormatCredits(used) + " / " + quota.FormatCredits(total)
+}
+
+func (a *App) creditExpiry(at int64) string {
+	left := at - time.Now().Unix()
+	switch {
+	case at <= 0:
+		return ""
+	case left <= 0:
+		return a.t("Ended", "已到期")
+	}
+	return fmt.Sprintf(a.t("ends in %s", "%s 后到期"), a.duration(left))
 }
 
 // resetWindows names the windows a Claude reset clears.

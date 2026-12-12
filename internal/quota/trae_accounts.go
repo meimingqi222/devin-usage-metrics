@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -288,6 +290,9 @@ func traeStorageDeviceKeyPair(root, auth, server object) (object, string) {
 
 func readTraeAccount(provider, path string) (object, error) {
 	root, err := readJSONObjectFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("Trae is %w", ErrSignedOut)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -316,9 +321,6 @@ func readTraeAccount(provider, path string) (object, error) {
 	if access == "" {
 		access = pickString(server, []string{"accessToken"}, []string{"access_token"}, []string{"token"}, []string{"data", "accessToken"}, []string{"data", "token"})
 	}
-	if access == "" {
-		return nil, errors.New("Trae local storage has no access token")
-	}
 	refresh := pickString(auth,
 		[]string{"refreshToken"}, []string{"refresh_token"}, []string{"RefreshToken"},
 		[]string{"exchangeResponse", "Result", "RefreshToken"}, []string{"data", "refreshToken"}, []string{"data", "refresh_token"})
@@ -326,6 +328,16 @@ func readTraeAccount(provider, path string) (object, error) {
 		[]string{"userId"}, []string{"user_id"}, []string{"uid"}, []string{"id"}, []string{"data", "userId"}, []string{"data", "uid"}, []string{"user", "id"})
 	if userID == "" {
 		userID = pickString(server, []string{"userId"}, []string{"user_id"}, []string{"uid"}, []string{"id"}, []string{"account", "uid"}, []string{"data", "userId"}, []string{"data", "uid"}, []string{"user", "id"})
+	}
+	if access == "" {
+		if refresh == "" && userID == "" {
+			// Nothing of an account is stored: the user signed out, or never
+			// signed in. A saved account may be written here. A token or an
+			// identity without an access token is something else, and it is
+			// not overwritten.
+			return nil, fmt.Errorf("Trae is %w", ErrSignedOut)
+		}
+		return nil, errors.New("Trae local storage has no access token")
 	}
 	email := pickString(auth,
 		[]string{"email"}, []string{"account", "email"}, []string{"account", "nonPlainTextEmail"}, []string{"NonPlainTextEmail"}, []string{"data", "email"}, []string{"user", "email"}, []string{"userInfo", "email"})

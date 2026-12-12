@@ -485,6 +485,111 @@ func TestAntigravityModelLevelArgonQuota(t *testing.T) {
 	if ua := antigravityUserAgent(); !strings.Contains(ua, "antigravity/hub/4.5.0") || !strings.Contains(ua, "aidev_client") {
 		t.Fatalf("user agent: %q", ua)
 	}
+	// A summary group named after another model is that model's pool, whoever
+	// else shares the model list with it.
+	models["models"].(object)["gemini-4-neon-high"] = object{"displayName": "Gemini 4 Neon (High)", "quotaInfo": object{"remainingFraction": 0.1}}
+	if got := antigravityModelWindows(models, []Window{{Label: "Gemini 4 Neon – Weekly", UsedPercent: 70}}); len(got) != 1 || got[0].Label != "Gemini 4 Argon" {
+		t.Fatalf("summary group duplicated: %+v", got)
+	}
+}
+
+// TestAntigravityModelsInASummaryPoolAddNoWindow pins that a model's
+// quotaInfo is its group's window read again. Every Gemini model reported the
+// Gemini weekly bucket's figures, and a bar for each Gemini 4 model repeated
+// that bar under four names.
+func TestAntigravityModelsInASummaryPoolAddNoWindow(t *testing.T) {
+	summary := ParseAntigravityQuota(object{"groups": []any{
+		object{"displayName": "Gemini Models", "buckets": []any{
+			object{"window": "weekly", "remainingFraction": 0.25, "resetTime": "2026-12-20T00:00:00Z"},
+			object{"window": "5h", "remainingFraction": 1, "resetTime": "2026-12-13T12:00:00Z"},
+		}},
+		object{"displayName": "Claude and GPT models", "buckets": []any{
+			object{"window": "weekly", "remainingFraction": 1},
+			object{"window": "5h", "remainingFraction": 1},
+		}},
+	}})
+	if len(summary.Windows) != 4 {
+		t.Fatalf("summary windows: %+v", summary.Windows)
+	}
+	models := object{"models": object{}}
+	add := func(id, name string, frac float64, reset string) {
+		m := object{"quotaInfo": object{"remainingFraction": frac}}
+		if reset != "" {
+			m["quotaInfo"].(object)["resetTime"] = reset
+		}
+		if name != "" {
+			m["displayName"] = name
+		}
+		models["models"].(object)[id] = m
+	}
+	for _, v := range [][2]string{
+		{"gemini-4-carbon-high", "Gemini 4 Carbon (High)"}, {"gemini-4-carbon-medium", "Gemini 4 Carbon (Medium)"},
+		{"gemini-4-hydrogen-high", "Gemini 4 Hydrogen (High)"}, {"gemini-4-neon-high", "Gemini 4 Neon (High)"},
+	} {
+		add(v[0], v[1], 0.25, "2026-12-20T00:00:00Z")
+	}
+	add("gemini-4-hydrogen-sonar", "", 0.25, "2026-12-20T00:00:00Z")
+	for range 5 {
+		if got := antigravityModelWindows(models, summary.Windows); len(got) != 0 {
+			t.Fatalf("the Gemini weekly pool was listed per model: %+v", got)
+		}
+	}
+	// The summary and the model list are two reads a moment apart: figures
+	// that moved by less than a point, or a reset time one answer leaves out
+	// of a window that has not started, are still the same pool.
+	add("gemini-4-carbon-low", "Gemini 4 Carbon (Low)", 0.243, "2026-12-20T00:00:00Z")
+	add("gemini-4-neon-low", "Gemini 4 Neon (Low)", 1, "2026-12-27T00:00:00Z")
+	if got := antigravityModelWindows(models, summary.Windows); len(got) != 0 {
+		t.Fatalf("figures that moved between the two reads were listed as pools: %+v", got)
+	}
+}
+
+// A pool only the model list tells of keeps a bar. Models that draw on it
+// share that bar, which is named after them; one that has figures of its own
+// gets its own.
+func TestAntigravityPoolTheSummaryOmitsIsListedOnce(t *testing.T) {
+	summary := []Window{{Label: "Gemini Models – Weekly", UsedPercent: 60, ResetsAt: 1800000000}, {Label: "Gemini Models – 5h", ResetsAt: 1799996400}}
+	own := func(name string, frac float64) object {
+		return object{"displayName": name, "quotaInfo": object{"remainingFraction": frac, "resetTime": "2026-12-20T07:33:21Z"}}
+	}
+	models := object{"models": object{
+		"gemini-4-neon-high":     own("Gemini 4 Neon (High)", 0.5),
+		"gemini-4-argon-medium":  own("Gemini 4 Argon (Medium)", 0.5),
+		"gemini-4-carbon-high":   own("Gemini 4 Carbon (High)", 0.5),
+		"gemini-4-argon-high":    own("Gemini 4 Argon (High)", 0.5),
+		"gemini-4-hydrogen-high": own("Gemini 4 Hydrogen (High)", 0.25),
+		"gemini-3.8-flash-high":  own("Gemini 3.8 Flash (High)", 0.125),
+	}}
+	want := []Window{
+		{Label: "Gemini 4 Argon +2", UsedPercent: 50, ResetsAt: when("2026-12-20T07:33:21Z")},
+		{Label: "Gemini 4 Hydrogen", UsedPercent: 75, ResetsAt: when("2026-12-20T07:33:21Z")},
+	}
+	if got := antigravityModelWindows(models, summary); len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("pools the summary omits = %+v, want %+v", got, want)
+	}
+	// A pool of two models is named after both.
+	delete(models["models"].(object), "gemini-4-carbon-high")
+	if got := antigravityModelWindows(models, summary); len(got) != 2 || got[0].Label != "Gemini 4 Argon, Gemini 4 Neon" {
+		t.Fatalf("a pool of two models = %+v", got)
+	}
+}
+
+func TestSameAntigravityPool(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		a, b     Window
+		samePool bool
+	}{
+		{"one pool", Window{UsedPercent: 40, ResetsAt: 100}, Window{UsedPercent: 40, ResetsAt: 100}, true},
+		{"read a moment apart", Window{UsedPercent: 40.2, ResetsAt: 100}, Window{UsedPercent: 40.9, ResetsAt: 100}, true},
+		{"another pool", Window{UsedPercent: 40, ResetsAt: 100}, Window{UsedPercent: 42, ResetsAt: 100}, false},
+		{"resets at another time", Window{UsedPercent: 40, ResetsAt: 100}, Window{UsedPercent: 40, ResetsAt: 200}, false},
+		{"not started in one answer", Window{}, Window{ResetsAt: 100}, true},
+	} {
+		if got := sameAntigravityPool(c.a, c.b); got != c.samePool {
+			t.Errorf("%s: same pool = %v", c.name, got)
+		}
+	}
 }
 
 func TestCodexSecureFileRoundTrip(t *testing.T) {
