@@ -65,15 +65,18 @@ func Of(provider string, doc map[string]any) Identity {
 		if email == "" {
 			email = str(doc["email"])
 		}
-		org := str(accountInfo["organizationUuid"])
-		if org == "" {
-			org = str(doc["organizationUuid"])
-		}
 		account := str(accountInfo["accountUuid"])
 		if account == "" {
 			account = str(oauth["accountUuid"])
 		}
-		return Identity{Stable: join(email, org, account), Email: email, Plan: str(oauth["subscriptionType"])}
+		// The organization stays out of the key. It is the workspace a
+		// sign-in is used in, not who signed in: a copy this app completed
+		// from .claude.json keyed email|org|account, the same login keyed
+		// email|account where Claude Code keeps its organization inside
+		// claudeAiOauth, and a device with another organization selected
+		// keyed a third. One account then listed once per shape after a
+		// sync. The account ID extends the key when a document carries it.
+		return Identity{Stable: join(email, account), Email: email, Plan: str(oauth["subscriptionType"])}
 	case "codex":
 		tokens := obj(doc["tokens"])
 		claims := jwtClaims(str(tokens["id_token"]))
@@ -171,15 +174,12 @@ func Claims(provider string, doc map[string]any) Identity {
 		if email == "" {
 			email = str(accountInfo["emailAddress"])
 		}
-		org := str(accountInfo["organizationUuid"])
-		if org == "" {
-			org = str(doc["organizationUuid"])
-		}
 		account := str(accountInfo["accountUuid"])
 		if account == "" {
 			account = str(oauth["accountUuid"])
 		}
-		return Identity{Stable: join(email, org, account), Email: email, Plan: str(oauth["subscriptionType"])}
+		// No organization here either: Of and Claims must agree on the key.
+		return Identity{Stable: join(email, account), Email: email, Plan: str(oauth["subscriptionType"])}
 	case "codex":
 		tokens := obj(doc["tokens"])
 		claims := jwtClaims(str(tokens["id_token"]))

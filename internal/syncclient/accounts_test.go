@@ -737,11 +737,11 @@ func TestSyncAccountsMergesIdentityPrecisionOnlyAfterAllDevices(t *testing.T) {
 			if access != "bare-access" {
 				t.Fatalf("bare profile received workspace credential: %+v", p)
 			}
-		case email + "|org-1|acct-org-1":
+		case email + "|acct-org-1":
 			if access != "org1-access" {
 				t.Fatalf("org-1 profile received another credential: %+v", p)
 			}
-		case email + "|org-2|acct-org-2":
+		case email + "|acct-org-2":
 			if access != "org2-access" {
 				t.Fatalf("org-2 profile received another credential: %+v", p)
 			}

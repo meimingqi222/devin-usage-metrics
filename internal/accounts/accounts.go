@@ -500,7 +500,7 @@ func (s *Store) ReconcileContext(ctx context.Context, live []quota.Account) ([]P
 		// the account can still be missing the organization and account
 		// keys (.credentials.json never carries them). Enriching from
 		// .claude.json here is what upgrades a bare-email stable key into
-		// the full email|org|account key instead of minting a duplicate
+		// the full email|account key instead of minting a duplicate
 		// profile. The staleness guard still applies: a crossed file must
 		// not graft another account's keys onto this login.
 		if a.Provider == "claude" {

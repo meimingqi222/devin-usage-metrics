@@ -525,7 +525,7 @@ func TestAccountSyncMatchesMorePreciseIdentityWithoutDuplicating(t *testing.T) {
 	if len(profiles) != 1 {
 		t.Fatalf("precise identity duplicated the account: %+v", profiles)
 	}
-	if profiles[0].StableID != email+"|org-1|acct-1" {
+	if profiles[0].StableID != email+"|acct-1" {
 		t.Fatalf("profile did not adopt richer identity: %+v", profiles[0])
 	}
 	doc, err := s.ProfileCredential(p.Provider, p.ID)
@@ -606,6 +606,63 @@ func TestAccountSyncMergesDevinLoginCapturedInDifferentOrganizations(t *testing.
 	}
 	doc, err := s.ProfileCredential("devin", here.ID)
 	if err != nil || quota.DevinAPIKey(doc) != "devin-session-token$there" || quota.DevinOrg(doc) != "org-b" {
+		t.Fatalf("the newer sign-in was not applied in place: %v", err)
+	}
+}
+
+// One Claude account signed in on two devices. This device's copy was
+// enriched from .claude.json and carries the organization in oauthAccount;
+// the other device captured Claude Code's own file, which keeps
+// organizationUuid inside claudeAiOauth. Under the organization-bearing key
+// the two shapes keyed email|org|account beside email|account — and a third
+// device with another organization selected keyed differently again — so
+// the sync merge and the local fold both kept them as two accounts and the
+// roster listed one sign-in twice. The organization is the capturing
+// device's state, not a claim of who signed in.
+func TestAccountSyncMergesClaudeLoginCapturedInDifferentOrganizationShapes(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	email := "same@example.test"
+	here, err := s.Add("claude", map[string]any{
+		"claudeAiOauth": map[string]any{"accessToken": "access-here", "refreshToken": "refresh-here", "subscriptionType": "max"},
+		"email":         email,
+		"oauthAccount": map[string]any{
+			"emailAddress": email, "organizationUuid": "org-a", "accountUuid": "acct-1",
+		},
+	}, "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	there := Syncable(Backup{Version: 1, Entries: []BackupEntry{{Provider: "claude", ModifiedAt: time.Now().Add(time.Second).UnixNano(),
+		Credential: map[string]any{
+			"claudeAiOauth": map[string]any{
+				"accessToken": "access-there", "refreshToken": "refresh-there",
+				"emailAddress": email, "accountUuid": "acct-1", "organizationUuid": "org-b",
+			},
+		}}}})
+	merged := MergeSync(Syncable(local), there)
+	if len(merged.Entries) != 1 {
+		t.Fatalf("one account merged into %d entries: %+v", len(merged.Entries), merged.Entries)
+	}
+	r, err := s.ApplySync(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Added != 0 || r.Updated != 1 {
+		t.Fatalf("the other device's copy became another account: %+v", r)
+	}
+	if profiles := s.List(); len(profiles) != 1 || profiles[0].ID != here.ID {
+		t.Fatalf("profiles after sync: %+v", profiles)
+	}
+	doc, err := s.ProfileCredential("claude", here.ID)
+	if err != nil || str(obj(doc["claudeAiOauth"])["refreshToken"]) != "refresh-there" {
 		t.Fatalf("the newer sign-in was not applied in place: %v", err)
 	}
 }

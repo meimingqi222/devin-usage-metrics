@@ -1243,7 +1243,7 @@ func TestRepairFoldsIdentityPrecisionDuplicates(t *testing.T) {
 	if len(profiles) != 1 {
 		t.Fatalf("identity precision duplicates stayed visible: %+v", profiles)
 	}
-	if profiles[0].StableID != email+"|org-1|acct-1" {
+	if profiles[0].StableID != email+"|acct-1" {
 		t.Fatalf("survivor did not keep the richer identity: %+v", profiles[0])
 	}
 }

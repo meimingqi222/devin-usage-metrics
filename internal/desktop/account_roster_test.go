@@ -13,9 +13,11 @@ import (
 
 func rosterProfile(t *testing.T, a *App, email, org string) accounts.Profile {
 	t.Helper()
+	// The organization never keys an account: same-email records must carry
+	// distinct account UUIDs to be distinct accounts.
 	p, err := a.accountStore.Add("claude", map[string]any{
-		"claudeAiOauth":    map[string]any{"emailAddress": email, "accessToken": "test-" + org, "refreshToken": "test-refresh-" + org},
-		"organizationUuid": org,
+		"claudeAiOauth": map[string]any{"accessToken": "test-" + org, "refreshToken": "test-refresh-" + org},
+		"oauthAccount":  map[string]any{"emailAddress": email, "organizationUuid": org, "accountUuid": "acct-" + org},
 	}, "file")
 	if err != nil {
 		t.Fatal(err)

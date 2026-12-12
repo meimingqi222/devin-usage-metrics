@@ -11,13 +11,16 @@ func jwt(claims map[string]any) string {
 	return "x." + base64.RawURLEncoding.EncodeToString(b) + ".y"
 }
 
-func TestClaudeIdentityIncludesOrganization(t *testing.T) {
+// A flat organizationUuid is the oldest shape the enrichment era stamped;
+// it must stay out of the key like every other organization field, so this
+// document keys on the bare email and still prefix-merges upward.
+func TestClaudeFlatOrganizationStaysOutOfTheKey(t *testing.T) {
 	doc := map[string]any{
 		"claudeAiOauth":    map[string]any{"emailAddress": "a@example.com", "subscriptionType": "max"},
 		"organizationUuid": "org-1",
 	}
 	got := Of("claude", doc)
-	if got.Stable != "a@example.com|org-1" || got.Email != "a@example.com" || got.Plan != "max" {
+	if got.Stable != "a@example.com" || got.Email != "a@example.com" || got.Plan != "max" {
 		t.Fatalf("claude identity: %+v", got)
 	}
 }
