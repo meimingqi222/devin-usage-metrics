@@ -2,7 +2,7 @@ package accounts
 
 // Healing pass for Devin accounts imported before the UserStatus identity
 // read existed: their documents hold a session token but no email, so they
-// display as the raw org|account key. One GetCurrentUser exchange per
+// display as a raw account key. One GetCurrentUser exchange per
 // profile repairs them; the stable key does not change, so nothing else
 // about the account moves.
 

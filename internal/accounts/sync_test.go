@@ -566,3 +566,46 @@ func TestAccountSyncProtectsActiveAcrossIdentityPrecision(t *testing.T) {
 		t.Fatalf("active local credential was replaced: %+v %v", doc, err)
 	}
 }
+
+// One Devin account signed in on two devices. Each CLI minted its own session
+// token and kept whichever organization it had selected, so under an
+// organization-scoped key the two copies were different accounts and every
+// sync filed the other device's copy as a second row under the same email.
+func TestAccountSyncMergesDevinLoginCapturedInDifferentOrganizations(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	email := "same@example.test"
+	here, err := s.Add("devin", NormalizeDevinDocument(map[string]any{
+		"windsurf_api_key": "devin-session-token$here", "org_id": "org-a", "email": email,
+	}), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	local, err := s.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	there := Syncable(Backup{Version: 1, Entries: []BackupEntry{{Provider: "devin", ModifiedAt: time.Now().Add(time.Second).UnixNano(),
+		Credential: NormalizeDevinDocument(map[string]any{"windsurf_api_key": "devin-session-token$there", "org_id": "org-b", "email": email})}}})
+	merged := MergeSync(Syncable(local), there)
+	if len(merged.Entries) != 1 {
+		t.Fatalf("one account merged into %d entries: %+v", len(merged.Entries), merged.Entries)
+	}
+	r, err := s.ApplySync(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Added != 0 || r.Updated != 1 {
+		t.Fatalf("the other device's copy became another account: %+v", r)
+	}
+	if profiles := s.List(); len(profiles) != 1 || profiles[0].ID != here.ID {
+		t.Fatalf("profiles after sync: %+v", profiles)
+	}
+	doc, err := s.ProfileCredential("devin", here.ID)
+	if err != nil || quota.DevinAPIKey(doc) != "devin-session-token$there" || quota.DevinOrg(doc) != "org-b" {
+		t.Fatalf("the newer sign-in was not applied in place: %v", err)
+	}
+}

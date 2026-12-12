@@ -140,23 +140,18 @@ func Of(provider string, doc map[string]any) Identity {
 		// field read stamped once) is not an identity: keeping it files the
 		// account under binary noise and syncs that noise to every device.
 		email = PlausibleEmail(email)
-		org := str(doc["org_id"])
-		if org == "" {
-			org = str(doc["devin_org_id"])
-		}
 		account := str(doc["account_id"])
 		if account == "" {
 			account = str(doc["devin_account_id"])
 		}
-		// Every member shares an organization, so the org ID only namespaces
-		// an account the document already names. Alone it is no identity:
-		// two logins in one organization would file under one record.
-		if email == "" && account == "" {
-			org = ""
-		}
-		// email|org is what a named login reads back as from the CLI; the
-		// account ID extends the same key when an import carries it.
-		return Identity{Stable: join(email, org, account), Email: email, Plan: str(doc["plan"])}
+		// The org ID stays out of the key. Every member shares it, and each
+		// device's CLI keeps whichever organization it had selected: one
+		// account reached sync as email|org-a from one device and email|org-b
+		// from another, and listed twice. It is the workspace a switch writes
+		// back with the sign-in, not a claim of who signed in. Alone it is no
+		// identity either: two logins in one organization would file under one
+		// record. The account ID extends the key when a document carries it.
+		return Identity{Stable: join(email, account), Email: email, Plan: str(doc["plan"])}
 	}
 	return Identity{}
 }

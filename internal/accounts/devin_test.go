@@ -152,7 +152,7 @@ func TestDevinNamedAccountSurvivesSwitchingAwayAndBack(t *testing.T) {
 	switchTo(first[0].ID)
 	switchTo(named.ID)
 	saved, err := store.ProfileCredential("devin", named.ID)
-	if err != nil || credentialid.Of("devin", saved).Stable != "two@example.com|org-team|account-two" {
+	if err != nil || credentialid.Of("devin", saved).Stable != "two@example.com|account-two" {
 		t.Fatalf("the named account's copy lost what names it: %v", err)
 	}
 	for _, p := range store.List() {
@@ -282,7 +282,7 @@ func TestResolveDevinIdentities(t *testing.T) {
 	named = append(named, NormalizeDevinDocument(map[string]any{"windsurf_api_key": "devin-session-token$listed", "org_id": "org-team", "email": "listed@example.com"}))
 	named = append(named, NormalizeDevinDocument(map[string]any{"windsurf_api_key": "sk-ws-legacy", "org_id": "org-team"}))
 	ResolveDevinIdentities(context.Background(), named)
-	if named[0]["email"] != "two@example.com" || named[0]["name"] != "Two" || credentialid.Of("devin", named[0]).Stable != "two@example.com|org-team" {
+	if named[0]["email"] != "two@example.com" || named[0]["name"] != "Two" || credentialid.Of("devin", named[0]).Stable != "two@example.com" {
 		t.Fatalf("the pasted token was not named: email=%v name=%v stable=%q", named[0]["email"], named[0]["name"], credentialid.Of("devin", named[0]).Stable)
 	}
 	// Rejected, already named and foreign-kind tokens are left as they came.
@@ -432,4 +432,114 @@ func TestDevinSameOrgAccountsStayDistinct(t *testing.T) {
 			}
 		}
 	})
+}
+
+// Records already on disk were filed under the organization-scoped key: the
+// same account once per organization, each with its own session token. Repair
+// re-reads both copies under the account key and folds them; the survivor
+// keeps the newer sign-in, and its sync key must stay free of the tombstone
+// the folded record leaves behind.
+func TestRepairFoldsDevinRecordsFiledPerOrganization(t *testing.T) {
+	fixture(t)
+	s := Open()
+	if err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	email := "same@example.test"
+	s.mu.Lock()
+	var legacy []Profile
+	for i, c := range []struct{ org, token string }{{"org-a", "older"}, {"org-b", "newer"}} {
+		doc := NormalizeDevinDocument(map[string]any{"windsurf_api_key": "devin-session-token$" + c.token, "org_id": c.org, "email": email})
+		stable := email + "|" + c.org
+		p := Profile{ID: profileID("devin", credentialid.Identity{Stable: stable}, nil, ""), Provider: "devin", Kind: "devin-cli",
+			Label: email, Email: email, StableID: stable, CreatedAt: int64(i + 1), ModifiedAt: int64(i + 1), Credentials: docHash(doc), Imported: true}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			s.mu.Unlock()
+			t.Fatal(err)
+		}
+		if err := writePrivate(s.credentialPath("devin", p.ID), raw); err != nil {
+			s.mu.Unlock()
+			t.Fatal(err)
+		}
+		legacy = append(legacy, p)
+	}
+	s.data.Profiles = append([]Profile(nil), legacy...)
+	err := s.saveLocked()
+	s.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	profiles := s.List()
+	if len(profiles) != 1 {
+		t.Fatalf("one account is still listed once per organization: %+v", profiles)
+	}
+	kept := profiles[0]
+	if kept.ID != legacy[1].ID || kept.StableID != email {
+		t.Fatalf("the newer record did not survive: %+v", kept)
+	}
+	if doc, err := s.ProfileCredential("devin", kept.ID); err != nil || quota.DevinAPIKey(doc) != "devin-session-token$newer" {
+		t.Fatalf("survivor copy: %v", err)
+	}
+	if _, err := os.Stat(s.CredentialPath("devin", legacy[0].ID)); !os.IsNotExist(err) {
+		t.Fatal("the folded record's copy is still on disk")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	doc, err := s.readCredential(kept)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.data.Deleted[syncIdentity(BackupEntry{Provider: "devin", Credential: doc})] > 0 {
+		t.Fatal("the fold tombstoned the account's own sync key")
+	}
+	if s.data.Deleted["devin/"+legacy[0].ID] == 0 {
+		t.Fatal("the folded record was not retired for other devices")
+	}
+}
+
+// Signing in again to the same account, through the CLI or the desktop IDE,
+// mints a new session token and may select another organization. The fresh
+// login is captured unnamed and named by the heal pass; it is the account
+// already saved, so the two fold instead of listing the email twice.
+func TestDevinFreshSignInToASavedAccountFoldsAfterHealing(t *testing.T) {
+	h := fixture(t)
+	store := Open()
+	if err := store.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := store.Add("devin", NormalizeDevinDocument(map[string]any{
+		"windsurf_api_key": "devin-session-token$old", "org_id": "org-a", "account_id": "account-1", "email": "one@example.com",
+	}), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, h, ".local/share/devin/credentials.toml", "windsurf_api_key = \"devin-session-token$new\"\n")
+	write(t, h, ".config/devin/config.json", `{"devin":{"org_id":"org-b"}}`)
+	if _, err := store.Reconcile(quota.Discover(false)); err != nil {
+		t.Fatal(err)
+	}
+	old := devinSessionIdentityOf
+	devinSessionIdentityOf = func(ctx context.Context, session string) (string, string, error) {
+		if session != "devin-session-token$new" {
+			t.Fatal("the heal looked up the wrong token")
+		}
+		return "One", "one@example.com", nil
+	}
+	defer func() { devinSessionIdentityOf = old }()
+	if healed := store.HealDevinIdentities(context.Background()); healed != 1 {
+		t.Fatalf("healed = %d", healed)
+	}
+	profiles := store.List()
+	if len(profiles) != 1 {
+		t.Fatalf("the same account is listed once per sign-in: %+v", profiles)
+	}
+	p := profiles[0]
+	if p.ID == saved.ID || !p.Active || p.Email != "one@example.com" {
+		t.Fatalf("the live login did not become the account: %+v", p)
+	}
+	if doc, err := store.ProfileCredential("devin", p.ID); err != nil || quota.DevinAPIKey(doc) != "devin-session-token$new" {
+		t.Fatalf("survivor holds the wrong sign-in: %v", err)
+	}
 }

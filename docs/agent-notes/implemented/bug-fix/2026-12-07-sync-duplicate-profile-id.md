@@ -28,7 +28,7 @@ Three defects met:
 - `credentialid.PlausibleEmail` drops an address that cannot be one (no single
   `@`, empty local part, no dot in the domain, whitespace/control bytes, `$`).
   Devin identity and label use it, so a corrupted email falls back to the
-  org|account key instead of naming an account with noise.
+  account key instead of naming an account with noise.
 - `Syncable` and `ApplySync` skip entries whose email field is present but
   implausible: such a document cannot name an account, and publishing it
   spreads the noise to every device and re-creates it on each retry.
@@ -52,7 +52,7 @@ must still sync, so the check is "present but implausible", not "absent".
 A corrupted entry no longer creates a record, and an existing duplicate ID heals
 on the next load instead of needing a manual edit. The loop stops after one
 sync instead of repeating every cycle. A record whose email was corrupted keeps
-its org|account identity until the healing pass fills the real address in.
+its account-key identity until the healing pass fills the real address in.
 
 ## Verification
 

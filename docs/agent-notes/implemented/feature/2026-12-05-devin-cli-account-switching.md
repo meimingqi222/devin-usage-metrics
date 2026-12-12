@@ -9,8 +9,8 @@ The profile store's matching rules assume an agent client can write a stale sign
 ## Decision
 
 - `exactLive` in `internal/accounts/accounts.go` marks Devin as a store with no stale writes. Reconcile captures a token no saved copy holds as an account of its own and makes it the one in use; `upsertLocked` merges nothing into the active record on attribution alone.
-- The CLI's files hold only the sign-in, yet every refresh and switch files the document it reads back into the saved copy. `withSavedNaming` puts the account's naming fields back first. Left as read, a named account's copy shrank to `email|org`, no longer matched its own `email|org|account` record, and the next switch to it was refused as a different account.
-- `credentialid.Of("devin")` names an account `email|org|account`. An org ID only namespaces a document that already carries an email or account ID. Email comes first so that `email|org`, which is what a named login reads back as from the CLI, is a prefix of an import's richer key: the store's existing "same account, named more precisely" relation.
+- The CLI's files hold only the sign-in, yet every refresh and switch files the document it reads back into the saved copy. `withSavedNaming` puts the account's naming fields back first. Left as read, a named account's copy lost what names it, no longer matched its own record, and the next switch to it was refused as a different account.
+- `credentialid.Of("devin")` names an account `email|account`; the org ID is no part of it (see the 2026-12-13 addendum). Email comes first so that the email alone, which is all a CLI read-back can be named by, is a prefix of an import's richer key: the store's existing "same account, named more precisely" relation.
 - Only a document holding an API/session token and an organization ID is a Devin account (`quota.DevinCLIAccount`). The legacy web-cookie records stay quota cards and never enter the store.
 - A switch edits one top-level key in `credentials.toml` (a missing key joins the top-level table, never the last `[table]`) and `devin.org_id` in `config.json`, keeping every other setting. A failed config write puts the previous login back and leaves no credentials file where there was none.
 - Token/JSON import accepts cockpit-tools Windsurf account exports. A pasted `devin-session-token$` that carries no email is named by Devin (`GetCurrentUserName`) on a best effort; other token kinds are not asked about.
@@ -184,3 +184,48 @@ stored `data` is a byte array that decrypts) and
 `internal/devinide/inject_test.go`. Proved: with the base64 encoding
 restored the first fails with `data is not a byte array, so the client
 cannot decode it`.
+
+## Addendum 2026-12-13: the organization is not part of the Devin key
+
+This supersedes the `email|org|account` rule above. One account was
+listed twice under its email after a sync, and stayed twice on every
+device. The two records carried different session tokens, which looked
+like a token-keyed identity, but tokens were never in the key: the
+records differed in `org_id`. Each device's CLI keeps `devin.org_id` as
+a setting, whichever organization that device had selected, so the same
+login was captured as `email|org-a` on one device and `email|org-b` on
+another. Neither key is a prefix of the other, so the sync merge and
+the local fold both kept them as two accounts. Signing in again on one
+device reproduced it without sync: the fresh login is captured unnamed,
+the heal names it by email, and it lands beside the older record under
+the other organization.
+
+`credentialid.Of("devin")` now names an account `email|account`. The
+organization is still read and written (`quota.DevinCLIAccount`, every
+switch), as the workspace the sign-in is used with, not as who signed
+in.
+
+- Existing records need no migration. `repairLocked` already trusts the
+  document over a stored key when the email agrees, so both copies
+  re-read as one account on the next list and fold. The fold tombstones
+  only what the survivor does not claim, chiefly the dropped record's
+  own ID, so other devices retire that copy as with any fold.
+- A record's organization now follows the most recent sign-in: a
+  capture whose tokens match the saved copy takes the CLI's current
+  `org_id`, and a fresh login replaces the older record.
+
+Rejected: keying sync by the email for Devin only, as Antigravity does,
+while leaving `email|org|account` as the StableID. It merges the sync
+entries, but the live capture still files a second record whenever the
+CLI's organization differs from the saved one, for repair to fold again
+on every refresh.
+
+Regression: `TestDevinIdentityIgnoresTheOrganization` in
+`internal/credentialid/devin_identity_test.go`;
+`TestAccountSyncMergesDevinLoginCapturedInDifferentOrganizations` in
+`internal/accounts/sync_test.go`;
+`TestRepairFoldsDevinRecordsFiledPerOrganization` and
+`TestDevinFreshSignInToASavedAccountFoldsAfterHealing` in
+`internal/accounts/devin_test.go`. Proved: with `email|org|account`
+restored all four fail, the identity test with
+`one account keyed differently per organization: "user@example.test|org-a" vs "user@example.test|org-b"`.

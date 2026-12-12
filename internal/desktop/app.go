@@ -306,8 +306,8 @@ func (a *App) refreshQuota(force bool) {
 		reconciled(profileErr)
 
 		// Devin accounts imported before the identity read existed display
-		// as their raw org|account key; one lookup per profile repairs them
-		// in place. When any heal lands, the roster is rebuilt from the
+		// under a raw account key with no email; one lookup per profile repairs
+		// them in place. When any heal lands, the roster is rebuilt from the
 		// updated store so the new label shows in this same refresh.
 		if healed := a.accountStore.HealDevinIdentities(ctx); healed > 0 {
 			profiles = a.accountStore.List()
