@@ -166,6 +166,23 @@ func TestRequestBillingRegressions(t *testing.T) {
 	if _, ok := pricing.Cost(model.Turn{Agent: model.Codex, Model: "gemini-3-flash-a", InputTokens: 1}, ""); ok {
 		t.Fatal("rollout arm priced outside Antigravity")
 	}
+	// Gemini effort labels bill as the base model, like gpt-/claude- effort
+	// labels: gemini-4-neon-high & friends are effort variants, not models.
+	for _, name := range []string{"gemini-3.8-flash-high", "gemini-3.8-flash-low", "google/gemini-3.8-flash-medium"} {
+		got, ok := pricing.Cost(model.Turn{Agent: model.OpenCode, Model: name, InputTokens: 1, OutputTokens: 1}, "")
+		want, _ := pricing.Cost(model.Turn{Agent: model.OpenCode, Model: "gemini-3.8-flash", InputTokens: 1, OutputTokens: 1}, "")
+		if !ok || got != want || want == 0 {
+			t.Fatalf("%s priced %v %v, want %v", name, got, ok, want)
+		}
+	}
+	// Devin keeps its Pro-table rate for listed models (gemini-4-argon is
+	// quoted at half the Google API rate there); the API catalog is only a
+	// fallback for models the Pro table does not list yet.
+	c, ok = pricing.Cost(model.Turn{Agent: model.Devin, Model: "gemini-4-argon-high", InputTokens: 1e6, OutputTokens: 1e6}, "")
+	if !ok {
+		t.Fatal("Devin argon-high unpriced")
+	}
+	near(t, c, 12)
 }
 
 func TestGrokRecordedTicksYieldToCatalog(t *testing.T) {
@@ -234,7 +251,7 @@ func TestRefreshPublicContract(t *testing.T) {
 	fb, _ := json.Marshal(families)
 	mb, _ := json.Marshal(modelFamilies)
 	originalDoc := "export const modelCostData = " + string(rb) + "; const longContextFamilies = " + string(fb) + "; const longContextModelFamilies = " + string(mb)
-	catalog := `{"google":{"models":{"gemini-3.8-flash":{"cost":{"input":2,"output":10,"cache_read":0.1}},"gemini-4-argon":{"cost":{"input":4,"output":20,"cache_read":0.2}}}},"openai":{"models":{"gpt-test":{"cost":{"input":2,"output":10,"cache_read":0,"cache_write":0,"tiers":[{"tier":{"type":"context","size":100},"input":4,"output":15}]}}}},"reseller":{"models":{"gpt-test":{"cost":{"input":9,"output":90}},"novel":{"cost":{"input":1,"output":2}}}},"other":{"models":{"novel":{"cost":{"input":3,"output":6}}}}}`
+	catalog := `{"google":{"models":{"gemini-3.8-flash":{"cost":{"input":2,"output":10,"cache_read":0.1}},"gemini-4-argon":{"cost":{"input":4,"output":20,"cache_read":0.2}},"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},"openai":{"models":{"gpt-test":{"cost":{"input":2,"output":10,"cache_read":0,"cache_write":0,"tiers":[{"tier":{"type":"context","size":100},"input":4,"output":15}]}}}},"reseller":{"models":{"gpt-test":{"cost":{"input":9,"output":90}},"novel":{"cost":{"input":1,"output":2}}}},"other":{"models":{"novel":{"cost":{"input":3,"output":6}}}}}`
 	doc := `export const modelCostData = [{"tier":"TEAMS_TIER_PRO","model_uid":"future-fast","label":"Future Fast","input_cost_per_million_usd":1,"output_cost_per_million_usd":2,"cache_read_cost_per_million_usd":0.1,"cache_write_cost_per_million_usd":3}];
  const longContextFamilies = {'Future': {threshold:'123K',input:'$7.00',output:'$9',cacheInput:'$0.7',},};
  const longContextModelFamilies = {'future-fast':'Future',};`
@@ -313,6 +330,29 @@ func TestRefreshPublicContract(t *testing.T) {
 			t.Fatalf("%s unpriced", name)
 		}
 		near(t, c, 64e-6)
+	}
+	// Antigravity effort variants of a Gemini 4 label (the quota list's
+	// gemini-4-neon-high/-low/-medium) bill as the base model.
+	for _, name := range []string{"gemini-4-neon-high", "gemini-4-neon-low", "gemini-4-neon-medium", "gemini-4-neon-trial-high", "gemini-4-neon-high-trial", "gemini-4-neon-thinking", "gemini-4-neon-unknown-xyz"} {
+		c, ok := pricing.Cost(model.Turn{Agent: model.Antigravity, Model: name, InputTokens: 1, OutputTokens: 1}, "")
+		if !ok {
+			t.Fatalf("%s unpriced", name)
+		}
+		near(t, c, 18e-6)
+	}
+	// Devin models missing from the Pro table fall back to the API catalog
+	// (the fake Pro doc lists only future-fast), at the base model's rate.
+	c, ok = pricing.Cost(model.Turn{Agent: model.Devin, Model: "gemini-4-neon-high", InputTokens: 1, OutputTokens: 1}, "")
+	if !ok {
+		t.Fatal("Devin gemini-4-neon-high unpriced")
+	}
+	near(t, c, 18e-6)
+	// Product tail segments are never crossed to reach a cheaper base, and
+	// stripping never lands on a restricted product variant.
+	for _, name := range []string{"gemini-4-neon-lite-unknown", "gemini-4-neon-image-unknown", "gemini-4-neon-fast-unknown", "gemini-4-neon-tts"} {
+		if _, ok := pricing.Cost(model.Turn{Agent: model.Antigravity, Model: name, InputTokens: 1, OutputTokens: 1}, ""); ok {
+			t.Fatalf("%s priced across a product segment", name)
+		}
 	}
 	for _, prompt := range []float64{123000, 123001} {
 		c, ok := pricing.Cost(model.Turn{Agent: model.Devin, Model: "Future Fast", CacheReadTokens: prompt, OutputTokens: 1}, "")

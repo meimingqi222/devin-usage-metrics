@@ -160,7 +160,7 @@ func lookup(m map[string]Price, s string) (Price, bool) {
 	for i := len(s) - 1; i > 0; i-- {
 		if effort(s[i:]) {
 			b := bare(s[:i])
-			if strings.HasPrefix(b, "gpt-") || strings.HasPrefix(b, "claude-") {
+			if strings.HasPrefix(b, "gpt-") || strings.HasPrefix(b, "claude-") || strings.HasPrefix(b, "gemini-") {
 				if p, ok := m[s[:i]]; ok {
 					return p, true
 				}
@@ -281,9 +281,10 @@ func resolveLocked(agent model.Agent, name string) (Price, bool) {
 	var ok bool
 	if agent == model.Devin || (agent == model.Omp && strings.HasPrefix(s, "devin/")) {
 		p, ok = devin(s)
-		if !ok && agent == model.Omp {
-			// OMP routes Devin requests by full name; a model missing from the
-			// Pro table can still exist in the API catalog.
+		if !ok {
+			// A model missing from the Pro table (new Devin models such as
+			// gemini-4-neon-high, or OMP-routed Devin requests) can still
+			// exist in the API catalog. The Pro rate wins whenever listed.
 			p, ok = lookup(api, s)
 		}
 	} else {
@@ -306,8 +307,9 @@ var antigravityFamilies = []struct {
 }
 
 // antigravityAlias prices Antigravity's internal labels. It tags builds with
-// -trial / -exp and one-letter rollout arms (gemini-4-argon-c,
-// gemini-3-flash-a, gemini-3.7-flash-exp-a); those bill as the base model.
+// -trial / -exp, effort levels (gemini-4-neon-high/-low) and one-letter
+// rollout arms (gemini-4-argon-c, gemini-3-flash-a, gemini-3.7-flash-exp-a);
+// those bill as the base model.
 // Google lists some of them only as -preview (gemini-3-flash-preview).
 // Caller holds mu.
 func antigravityAlias(s string) (Price, bool) {
@@ -330,6 +332,26 @@ func antigravityAlias(s string) (Price, bool) {
 			return p, true
 		}
 	}
+	// Gemini codename labels carry arbitrary build tail segments
+	// (gemini-4-neon-unknown-xyz, ...-sonar, date pins): strip segments
+	// until a catalogued base appears. Product segments are never crossed,
+	// and a stripped label never lands on a restricted product (the flash
+	// lite/tts/cyber variants keep their own price or none).
+	if strings.HasPrefix(s, "gemini-") {
+		for base := s; ; {
+			i := strings.LastIndexByte(base, '-')
+			if i <= 0 || geminiProductSegment(base[i+1:]) {
+				break
+			}
+			base = base[:i]
+			if j := strings.LastIndexByte(base, '-'); j >= 0 && antigravityRestricted(base[j+1:]) {
+				break
+			}
+			if p, ok := find(base); ok {
+				return p, true
+			}
+		}
+	}
 	for _, f := range antigravityFamilies {
 		suffix, ok := strings.CutPrefix(s, f.base+"-")
 		if !ok || suffix == "" {
@@ -348,10 +370,29 @@ func antigravityAlias(s string) (Price, bool) {
 
 func antigravityTag(s string) bool {
 	switch s {
-	case "trial", "exp", "preview":
+	case "trial", "exp", "preview", "low", "medium", "high", "xhigh", "max", "thinking":
 		return true
 	}
 	return len(s) == 1 && s[0] >= 'a' && s[0] <= 'z'
+}
+
+// geminiProductSegment reports tail segments that name a distinct product
+// or pricing tier rather than a build of the base model; alias stripping
+// must not cross them to reach a cheaper base.
+func geminiProductSegment(s string) bool {
+	switch s {
+	case "lite", "tts", "cyber", "image", "live", "audio", "fast", "contributor", "transcribe", "customtools", "latest", "pro", "flash":
+		return true
+	}
+	return false
+}
+
+func antigravityRestricted(s string) bool {
+	switch s {
+	case "lite", "tts", "cyber":
+		return true
+	}
+	return false
 }
 
 func costWithPrice(t model.Turn, p Price, ok bool) (float64, bool) {
