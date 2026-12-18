@@ -29,6 +29,9 @@ func TestRiverPilotLoadSessionsUsageAndErrors(t *testing.T) {
 	}
 	// A second call outside the requested time window remains in session totals.
 	exec(t, database, "INSERT INTO events (thread_id, body) VALUES ('fixture-thread', ?)", `{"kind":"call","responseId":"response-2","startedAt":"2026-01-03T03:04:05.000Z","completedAt":"2026-01-03T03:04:05.500Z","usage":{"input_tokens":10,"output_tokens":1,"total_tokens":11},"routing":{"model":"fixture/latest-model"},"threadId":"fixture-thread"}`)
+	// A same response ID in a different thread is an independent call.
+	exec(t, database, "INSERT INTO threads VALUES ('fixture-other', ?)", `{"id":"fixture-other","title":"Second synthetic thread","cwd":"/projects/other","model":"fixture/other-model","lastUsedAt":"2026-01-04T03:04:05.000Z"}`)
+	exec(t, database, "INSERT INTO events (thread_id, body) VALUES ('fixture-other', ?)", `{"kind":"call","responseId":"response-1","startedAt":"2026-01-04T03:04:05.000Z","completedAt":"2026-01-04T03:04:05.125Z","usage":{"input_tokens":7,"output_tokens":2,"total_tokens":9},"routing":{"model":"fixture/other-model"},"threadId":"fixture-other"}`)
 	// Completed prompts produce exactly one turn, even with duplicated event rows.
 	exec(t, database, "INSERT INTO events (thread_id, body) VALUES ('untracked-thread', ?)", `{"kind":"request","threadId":"untracked-thread"}`)
 	start := time.Date(2026, 1, 2, 3, 4, 0, 0, time.UTC).Unix()
@@ -43,8 +46,8 @@ func TestRiverPilotLoadSessionsUsageAndErrors(t *testing.T) {
 	errors := loaded.Errors
 	loaded.Errors = nil // Malformed rows are an expected part of this fixture.
 	check(t, loaded, 1)
-	if len(loaded.Sessions) != 1 {
-		t.Fatalf("sessions=%d errors=%+v", len(loaded.Sessions), loaded.Errors)
+	if len(loaded.Sessions) != 2 {
+		t.Fatalf("sessions=%d errors=%+v", len(loaded.Sessions), errors)
 	}
 	turn := loaded.Turns[0]
 	if turn.Agent != model.RiverPilot || turn.SessionKey != "river-pilot/fixture-thread" || turn.DedupKey != "response-1" {
@@ -59,12 +62,16 @@ func TestRiverPilotLoadSessionsUsageAndErrors(t *testing.T) {
 	if turn.TTFTMs != 250 || turn.TotalTimeMs != 1000 || turn.CreatedAt != time.Date(2026, 1, 2, 3, 4, 6, 0, time.UTC).Unix() {
 		t.Fatalf("timing: %+v", turn)
 	}
-	s := loaded.Sessions[0]
+	s := loaded.Sessions[1]
 	if s.Title != "Synthetic fixture" || s.WorkingDirectory != "/projects/example" || s.SelectedModel != "fixture/latest-model" || s.AgentMode != "high" {
 		t.Fatalf("thread metadata: %+v", s)
 	}
 	if s.TotalTokens() != 134 || s.AgentMessages != 2 || s.LastActivityAt != time.Date(2026, 1, 3, 3, 4, 5, 0, time.UTC).Unix() {
 		t.Fatalf("session aggregates: %+v", s)
+	}
+	other := loaded.Sessions[0]
+	if other.ID != "fixture-other" || other.TotalTokens() != 9 || other.AgentMessages != 1 || other.SelectedModel != "fixture/other-model" {
+		t.Fatalf("second thread: %+v", other)
 	}
 	// No usage-bearing turn is produced for a request event or missing response.
 	if loaded.SyncContentHash == "" || !strings.Contains(errors[0].Message, "unexpected end of JSON input") {

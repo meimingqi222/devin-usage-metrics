@@ -78,66 +78,60 @@ func riverPilotTime(value string) (time.Time, bool) {
 // compressed archived_segments have a separate, undocumented encoding.
 func parseRiverPilot(ctx context.Context, d *model.Data, db *sqlite.DB) {
 	const a = model.RiverPilot
-	rows := query(ctx, d, a, db, "threads_and_call_events", `SELECT t.id AS thread_id, t.body AS thread_body,
-		e.seq, e.thread_id AS event_thread_id, e.body AS event_body
-		FROM threads t LEFT JOIN events e ON e.thread_id=t.id ORDER BY t.id, e.seq`)
-	var current *model.Session
-	currentID := ""
-	seen := map[string]bool{}
-	for _, row := range rows {
+	sessions := map[string]*model.Session{}
+	each(ctx, d, a, db, "threads", "SELECT id AS thread_id, body AS data FROM threads ORDER BY id", func(row obj) {
 		id := str(row["thread_id"])
-		if id != currentID {
-			if current != nil {
-				d.Sessions = append(d.Sessions, *current)
-			}
-			var thread riverPilotThread
-			if err := json.Unmarshal(jsonColumnBytes(row["thread_body"]), &thread); err != nil {
-				fail(d, a, fmt.Errorf("thread %s: %w", id, err))
-				current, currentID = nil, id
-				continue
-			}
-			if thread.ID != "" {
-				id = thread.ID
-			}
-			current = session(a, id)
-			current.Title = thread.Title
-			current.WorkingDirectory = thread.CWD
-			current.SelectedModel = thread.Model
-			current.AgentMode = thread.Effort
-			if at, ok := riverPilotTime(thread.LastUsedAt); ok {
-				current.CreatedAt = at.Unix()
-				current.LastActivityAt = at.Unix()
-			}
-			currentID = id
+		var thread riverPilotThread
+		if err := json.Unmarshal(jsonColumnBytes(row["data"]), &thread); err != nil {
+			fail(d, a, fmt.Errorf("thread %s: %w", id, err))
+			return
 		}
-		if current == nil || str(row["event_thread_id"]) == "" {
-			continue
+		s := session(a, id)
+		if thread.ID != "" {
+			s.ID = thread.ID
+			s.Key = prefix(a) + "/" + thread.ID
+		}
+		s.Title = thread.Title
+		s.WorkingDirectory = thread.CWD
+		s.SelectedModel = thread.Model
+		s.AgentMode = thread.Effort
+		if at, ok := riverPilotTime(thread.LastUsedAt); ok {
+			s.CreatedAt = at.Unix()
+			s.LastActivityAt = at.Unix()
+		}
+		sessions[id] = s
+	})
+	seen := map[string]bool{}
+	each(ctx, d, a, db, "call_events", "SELECT seq, thread_id AS event_thread_id, body AS data FROM events ORDER BY thread_id, seq", func(row obj) {
+		current := sessions[str(row["event_thread_id"])]
+		if current == nil {
+			return
 		}
 		var event riverPilotEvent
-		if err := json.Unmarshal(jsonColumnBytes(row["event_body"]), &event); err != nil {
+		if err := json.Unmarshal(jsonColumnBytes(row["data"]), &event); err != nil {
 			fail(d, a, fmt.Errorf("event %v: %w", row["seq"], err))
-			continue
+			return
 		}
-		if event.ThreadID != "" && event.ThreadID != id {
-			continue
+		if event.ThreadID != "" && event.ThreadID != current.ID {
+			return
 		}
 		if event.Kind != "call" {
-			continue
+			return
 		}
 		if event.Routing.Model != "" {
 			current.SelectedModel = event.Routing.Model
 		}
 		if event.Usage == nil {
-			continue
+			return
 		}
 		started, ok := riverPilotTime(event.StartedAt)
 		if !ok {
-			continue
+			return
 		}
 		if event.ResponseID != "" {
-			key := id + "\x00" + event.ResponseID
+			key := current.ID + "\x00" + event.ResponseID
 			if seen[key] {
-				continue
+				return
 			}
 			seen[key] = true
 		}
@@ -166,8 +160,8 @@ func parseRiverPilot(ctx context.Context, d *model.Data, db *sqlite.DB) {
 			}
 		}
 		recordTurn(d, current, t)
-	}
-	if current != nil {
-		d.Sessions = append(d.Sessions, *current)
+	})
+	for _, s := range sessions {
+		d.Sessions = append(d.Sessions, *s)
 	}
 }
