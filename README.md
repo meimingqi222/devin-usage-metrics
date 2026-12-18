@@ -8,7 +8,7 @@ Local coding-agent analytics, now implemented in **Go + [MyGo native UI](https:/
 
 ## Features
 
-- Local history importers: Devin, Claude Code, Codex, Step Code, Antigravity, Grok Build, ZCode, OpenCode, pi-agent, omp, MimoCode, WorkBuddy / CodeBuddy, DimAgent, and DeepSeek Harness.
+- Local history importers: Devin, Claude Code, Codex, Step Code, Antigravity, Grok Build, ZCode, OpenCode, pi-agent, omp, MimoCode, WorkBuddy / CodeBuddy, DimAgent, DeepSeek Harness, and River Pilot (`riverpilot`).
 - Daily (15), weekly (12), and monthly (12) calendar buckets, stacked token charts, per-model distributions, recorded/API-equivalent costs, and device filtering.
 - Latest 500 sessions, search, token totals, model resolution, timestamps, median TTFT and resume commands.
 - Live quotas for Claude, Codex, Grok, Devin and Antigravity, including cached/stale results and rate-limit cooldowns. Keychain discovery requires opt-in.
@@ -18,6 +18,8 @@ Local coding-agent analytics, now implemented in **Go + [MyGo native UI](https:/
 - Claude/Codex historical compaction analysis, explicit local apply, external-edit protection and durable undo. Estimates do not predict task quality or subscription billing.
 - Opt-in, GitHub-authenticated self-hosted synchronization, v1/v2 imports and content-addressed v3 publication.
 - Native desktop window and tray quota panel; English/Chinese UI with persisted preference. CLI human-readable output currently remains English; CSV columns are stable English identifiers.
+
+- River Pilot (`--agent riverpilot`, with aliases `river-pilot` / `river_pilot`): connects read-only to the `threads` and `events` tables in `threads.sqlite`; it never reads sign-in credentials or application configuration. Default locations are Windows `%LOCALAPPDATA%\river-pilot\threads.sqlite`, macOS `$HOME/Library/Application Support/river-pilot/threads.sqlite`, and Linux `${XDG_DATA_HOME:-$HOME/.local/share}/river-pilot/threads.sqlite`. Set `RIVER_PILOT_HOME` to override its data directory (`$RIVER_PILOT_HOME/threads.sqlite`). Each usage-bearing `kind:call` event becomes a Turn at `completedAt` (or `startedAt` when completion is absent), using `routing.model`. River Pilot's `input_tokens` already includes cache reads/writes and `output_tokens` includes reasoning, so the importer separates these counters once instead of counting them twice. TTFT and total duration use `startedAt`, `firstVisibleAt`, and `completedAt`. `responseId` deduplicates calls within a thread; events without usage or a valid `startedAt` do not become Turns, and malformed JSON records an error without aborting other events. The compressed `archived_segments` encoding is not currently decoded, so history outside the live event list is not imported.
 
 ## Requirements
 

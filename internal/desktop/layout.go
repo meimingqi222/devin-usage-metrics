@@ -11,6 +11,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/analytics"
+	"github.com/meimingqi222/devin-usage-metrics/internal/data"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncclient"
 )
@@ -637,7 +638,7 @@ func installedAgents() map[model.Agent]bool {
 	if strings.TrimSpace(dsh) == "" {
 		dsh = p(".dsh")
 	}
-	paths := map[model.Agent][]string{model.Devin: {filepath.Join(devin, "cli/sessions.db"), filepath.Join(devin, "cli-next/sessions.db")}, model.Claude: {p(".claude/projects")}, model.Codex: {filepath.Join(codex, "sessions"), filepath.Join(codex, "archived_sessions")}, model.StepCode: {filepath.Join(stepCode, "agent/sessions")}, model.Antigravity: {p(".gemini/antigravity/conversations"), p(".gemini/antigravity-cli/conversations")}, model.Grok: {p(".grok/sessions")}, model.ZCode: {p(".zcode/cli/db/db.sqlite"), p("Library/Application Support/zcode/cli/db/db.sqlite")}, model.OpenCode: {filepath.Join(base, "opencode/opencode.db"), p(".local/share/opencode/opencode.db")}, model.Pi: {p(".pi/agent/sessions")}, model.Omp: {p(".omp/agent/sessions")}, model.MimoCode: {filepath.Join(base, "mimocode/mimocode.db"), p(".local/share/mimocode/mimocode.db")}, model.WorkBuddy: {p(".workbuddy/projects"), p(".workbuddy-ai/projects"), p(".codebuddy/projects")}, model.Dim: {p(".dimcode-alpha/rust/dimcode.sqlite"), p(".dimcode/rust/dimcode.sqlite"), p(".dimcode/v2/dimcode.sqlite")}, model.DeepSeek: {filepath.Join(dsh, "sessions")}}
+	paths := map[model.Agent][]string{model.Devin: {filepath.Join(devin, "cli/sessions.db"), filepath.Join(devin, "cli-next/sessions.db")}, model.Claude: {p(".claude/projects")}, model.Codex: {filepath.Join(codex, "sessions"), filepath.Join(codex, "archived_sessions")}, model.StepCode: {filepath.Join(stepCode, "agent/sessions")}, model.Antigravity: {p(".gemini/antigravity/conversations"), p(".gemini/antigravity-cli/conversations")}, model.Grok: {p(".grok/sessions")}, model.ZCode: {p(".zcode/cli/db/db.sqlite"), p("Library/Application Support/zcode/cli/db/db.sqlite")}, model.OpenCode: {filepath.Join(base, "opencode/opencode.db"), p(".local/share/opencode/opencode.db")}, model.Pi: {p(".pi/agent/sessions")}, model.Omp: {p(".omp/agent/sessions")}, model.MimoCode: {filepath.Join(base, "mimocode/mimocode.db"), p(".local/share/mimocode/mimocode.db")}, model.WorkBuddy: {p(".workbuddy/projects"), p(".workbuddy-ai/projects"), p(".codebuddy/projects")}, model.Dim: {p(".dimcode-alpha/rust/dimcode.sqlite"), p(".dimcode/rust/dimcode.sqlite"), p(".dimcode/v2/dimcode.sqlite")}, model.DeepSeek: {filepath.Join(dsh, "sessions")}, model.RiverPilot: {data.RiverPilotDatabasePath()}}
 	for _, key := range []string{"WORKBUDDY_CONFIG_DIR", "CODEBUDDY_CONFIG_DIR", "WORKBUDDY_DIR"} {
 		if value := os.Getenv(key); value != "" {
 			paths[model.WorkBuddy] = append(paths[model.WorkBuddy], filepath.Join(value, "projects"))

@@ -22,10 +22,12 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncclient"
 )
 
+// Approval and revocation enqueue a chained sync, so use the same 15-second
+// budget as a standalone sync rather than a shorter, two-worker timeout.
 func settleAccountSync(t *testing.T, a *App) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
-	for a.busy["account-sync"] || a.busy["account-prune"] || a.busy["account-drop-own"] {
+	for a.busy["account-sync"] || a.busy["account-prune"] || a.busy["account-drop-own"] || a.busy["account-approve"] || a.busy["account-revoke"] {
 		a.drain()
 		if time.Now().After(deadline) {
 			t.Fatal("account sync worker did not finish")
@@ -477,14 +479,7 @@ func TestTwoDevicesPairEndToEnd(t *testing.T) {
 	// Approve it through the desktop action.
 	a.accountSync.approveID, a.accountSync.approvePub, a.accountSync.approveName = pendingDevice.ID(), append([]byte(nil), pendingDevice.PublicKey...), "foreign"
 	a.approvePendingDevice()
-	deadline := time.Now().Add(5 * time.Second)
-	for a.busy["account-approve"] || a.busy["account-sync"] {
-		a.drain()
-		if time.Now().After(deadline) {
-			t.Fatal("approve worker did not finish")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	settleAccountSync(t, a)
 
 	// The foreign device now unwraps the SAME master key.
 	got, err := syncclient.AcquireAccountKey(context.Background(), foreign)
@@ -509,14 +504,7 @@ func TestTwoDevicesPairEndToEnd(t *testing.T) {
 		t.Fatal("approved foreign device is not listed")
 	}
 	a.revokeAccountDevice(foreignID)
-	deadline = time.Now().Add(5 * time.Second)
-	for a.busy["account-revoke"] || a.busy["account-sync"] {
-		a.drain()
-		if time.Now().After(deadline) {
-			t.Fatal("revoke worker did not finish")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	settleAccountSync(t, a)
 	if a.accountSync.key == "" || a.accountSync.key == key {
 		t.Fatal("revocation did not rotate the master key")
 	}

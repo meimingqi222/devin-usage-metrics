@@ -19,12 +19,13 @@ const (
 	WorkBuddy   Agent = "workbuddy"
 	Dim         Agent = "dim"
 	DeepSeek    Agent = "deepseek"
+	RiverPilot  Agent = "riverpilot"
 )
 
-var Agents = []Agent{Devin, Claude, Codex, StepCode, Antigravity, Grok, ZCode, OpenCode, Pi, Omp, MimoCode, WorkBuddy, Dim, DeepSeek}
+var Agents = []Agent{Devin, Claude, Codex, StepCode, Antigravity, Grok, ZCode, OpenCode, Pi, Omp, MimoCode, WorkBuddy, Dim, DeepSeek, RiverPilot}
 
 func (a Agent) Label() string {
-	labels := map[Agent]string{Devin: "Devin", Claude: "Claude Code", Codex: "Codex", StepCode: "Step Code", Antigravity: "Antigravity", Grok: "Grok Build", ZCode: "ZCode", OpenCode: "OpenCode", Pi: "pi-agent", Omp: "omp", MimoCode: "MimoCode", WorkBuddy: "WorkBuddy", Dim: "DimAgent", DeepSeek: "DeepSeek Harness"}
+	labels := map[Agent]string{Devin: "Devin", Claude: "Claude Code", Codex: "Codex", StepCode: "Step Code", Antigravity: "Antigravity", Grok: "Grok Build", ZCode: "ZCode", OpenCode: "OpenCode", Pi: "pi-agent", Omp: "omp", MimoCode: "MimoCode", WorkBuddy: "WorkBuddy", Dim: "DimAgent", DeepSeek: "DeepSeek Harness", RiverPilot: "River Pilot"}
 	if s, ok := labels[a]; ok {
 		return s
 	}

@@ -132,6 +132,8 @@ func snapshotVersion(agent model.Agent) int {
 		return 1
 	case model.DeepSeek:
 		return 1
+	case model.RiverPilot:
+		return 1
 	default:
 		return 10
 	}
@@ -269,7 +271,7 @@ func load(ctx context.Context, a model.Agent, start, end int64, lm loadMode) (re
 		// Decoded transcripts are keyed by size and mtime (and appends are
 		// verified), so a reload reuses them; only a full refresh decodes all.
 		sourceFiles = loadFiles(ctx, &d, a, refresh && !reuseUnchanged, previous, old.Files)
-	case model.Devin, model.ZCode, model.OpenCode, model.MimoCode, model.Antigravity, model.Dim:
+	case model.Devin, model.ZCode, model.OpenCode, model.MimoCode, model.Antigravity, model.Dim, model.RiverPilot:
 		databases = loadDBs(ctx, &d, a, refresh, previous, old.Databases)
 	default:
 		fail(&d, a, "unsupported agent")
