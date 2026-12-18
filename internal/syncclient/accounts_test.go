@@ -372,9 +372,6 @@ func TestDeleteOwnAccountSnapshotAndUnreadable(t *testing.T) {
 	if kept != 4 {
 		t.Fatalf("readable snapshots were deleted: %d", kept)
 	}
-	if dropped, err := DropUnreadableAccountSnapshots(context.Background(), "incorrect-password", ""); !errors.Is(err, accounts.ErrBackupPassword) || dropped != 0 {
-		t.Fatalf("wrong password deleted snapshots: dropped=%d err=%v", dropped, err)
-	}
 	if err := DeleteAccountSnapshot(context.Background(), "v3-head-deadbeef.json"); err == nil {
 		t.Fatal("usage object name was accepted")
 	}
@@ -752,5 +749,34 @@ func TestSyncAccountsMergesIdentityPrecisionOnlyAfterAllDevices(t *testing.T) {
 		default:
 			t.Fatalf("unexpected profile identity: %+v", p)
 		}
+	}
+}
+
+// TestDropUnreadableWithoutAnyReadableSnapshot pins the pairing semantics:
+// the master key cannot be mistyped, so when nothing opens, the snapshots
+// are legacy or corrupt by definition and the explicit drop removes them.
+func TestDropUnreadableWithoutAnyReadableSnapshot(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	accountSyncDevice(t, ts.URL, "device-one")
+	stale, err := accounts.SealBackup(accounts.Backup{Version: 1}, "stale-password-xx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"a", "b"} {
+		name := "accounts-v1-" + strings.Repeat(suffix, 64) + ".json"
+		cloud.mu.Lock()
+		cloud.objects[name] = stale
+		cloud.mu.Unlock()
+	}
+	dropped, err := DropUnreadableAccountSnapshots(context.Background(), accountTestPassword, "")
+	if err != nil || dropped != 2 {
+		t.Fatalf("drop legacy-only snapshots: dropped=%d err=%v", dropped, err)
+	}
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	if len(cloud.objects) != 0 {
+		t.Fatalf("legacy snapshots remain: %d", len(cloud.objects))
 	}
 }

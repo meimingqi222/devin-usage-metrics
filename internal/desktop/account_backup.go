@@ -316,14 +316,30 @@ func (a *App) syncAccounts() {
 			a.accountSync.failed = err != nil
 			a.accountSync.keyPriv, a.accountSync.ownPub = priv, ownPublicKey(priv)
 			a.accountSync.pairing = false
-			if err != nil {
-				a.accountSync.authRequired = errors.Is(err, syncclient.ErrNotSignedIn)
-				if a.accountSync.message == "" {
-					a.accountSync.message = a.accountBackupError(err)
-				}
-				a.accountSync.detail = a.accountBackupErrorDetail(err)
-			} else {
+			if key != "" {
+				// Hold the key even when the sync itself failed: the legacy
+				// migration actions (drop unreadable, import with the old
+				// password) both run against it.
 				a.accountSync.key = key
+			}
+			if err != nil {
+				// With pairing the master key cannot be mistyped, so this
+				// error only fires when every cloud snapshot is pre-pairing
+				// legacy data sealed with the retired user password. That
+				// is exactly the migration case: offer the one-time
+				// import/drop instead of a dead-end failure.
+				if errors.Is(err, accounts.ErrBackupPassword) {
+					a.accountSync.failed = false
+					a.accountSync.migration = true
+					a.accountSync.detail = ""
+				} else {
+					a.accountSync.authRequired = errors.Is(err, syncclient.ErrNotSignedIn)
+					if a.accountSync.message == "" {
+						a.accountSync.message = a.accountBackupError(err)
+					}
+					a.accountSync.detail = a.accountBackupErrorDetail(err)
+				}
+			} else {
 				a.accountSync.devices = devices
 				a.accountSync.lastAt, a.accountSync.result = time.Now(), result
 				a.accountSync.detail = ""
@@ -838,7 +854,7 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 			})
 		}
 		// Legacy migration: password-sealed snapshots survived the upgrade.
-		if st.migration && !st.failed {
+		if st.migration {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, fmt.Sprintf(a.t("%d snapshot(s) still use the retired sync password.", "%d 个快照仍使用已淘汰的同步密码。"), st.result.Unreadable)).FontSize(10.5).TextColor(quotaAmber).Grow(1)
 				if accountButton(c, a.t("Import with old password", "用旧密码导入"), false).Disabled(syncing).Clicked() {

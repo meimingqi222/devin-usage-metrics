@@ -527,3 +527,85 @@ func TestTwoDevicesPairEndToEnd(t *testing.T) {
 		t.Fatal("revoked device can still unwrap the rotated key")
 	}
 }
+
+// TestLegacyOnlyCloudOffersMigration reproduces the upgrade deadlock: when
+// every cloud snapshot is sealed with the retired user password, the master
+// key opens nothing and SyncAccounts fails with ErrBackupPassword. The
+// desktop must surface the migration actions instead of the error, and
+// dropping the snapshots must unblock syncing.
+func TestLegacyOnlyCloudOffersMigration(t *testing.T) {
+	a := fixture(t)
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/auth/github/token" {
+			fmt.Fprintf(w, `{"sync_token":"fixture-token","login":"fixture-user","expires_at":%d}`, time.Now().Add(time.Hour).Unix())
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/capabilities":
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1,"account_devices":1}`)
+		case r.URL.Path == "/v1/objects":
+			names := []string{}
+			for name := range objects {
+				names = append(names, name)
+			}
+			_ = json.NewEncoder(w).Encode(names)
+		case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/objects/")
+			if r.Method == "PUT" {
+				objects[name], _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			} else if r.Method == "DELETE" {
+				delete(objects, name)
+				w.WriteHeader(http.StatusNoContent)
+			} else if raw, ok := objects[name]; ok {
+				_, _ = w.Write(raw)
+			} else {
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	if err := syncclient.SaveConfig(syncclient.Config{Enabled: true, APIURL: ts.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncclient.CompleteLogin(context.Background(), ts.URL, syncclient.Authorization{DeviceCode: "fixture", ExpiresIn: 60}); err != nil {
+		t.Fatal(err)
+	}
+	// Seed the server with a snapshot sealed with the retired user password,
+	// as pre-pairing versions published it. Foreign digest, foreign data.
+	legacyPassword := "legacy-password-0123456789"
+	backup := accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: "claude", Name: "legacy@example.test", ModifiedAt: time.Now().UnixNano(), Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "legacy@example.test", "accessToken": "fixture-token-value"}}}}}
+	raw, err := accounts.SealBackup(backup, legacyPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foreignDigest := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	objects["accounts-v2-"+foreignDigest+".json"] = raw
+
+	// Enable sync: the master key opens nothing, but the failure must come
+	// back as the migration state, not a dead-end error.
+	a.openAccountBackup("sync")
+	a.runAccountBackup()
+	settleAccountSync(t, a)
+	if a.accountSync.failed {
+		t.Fatalf("legacy-only cloud surfaced as a dead-end error: %q", a.accountSync.message)
+	}
+	if !a.accountSync.migration {
+		t.Fatal("legacy-only cloud did not offer migration")
+	}
+
+	// Drop the legacy snapshots: the next sync publishes fresh data and the
+	// migration state clears.
+	a.accountSync.pendingDropUnreadable = true
+	a.dropUnreadableAccountSnapshots()
+	settleAccountSync(t, a)
+	if a.accountSync.failed || a.accountSync.migration || a.accountSync.lastAt.IsZero() {
+		t.Fatalf("dropping legacy snapshots did not unblock sync: failed=%v migration=%v msg=%q", a.accountSync.failed, a.accountSync.migration, a.accountSync.message)
+	}
+}

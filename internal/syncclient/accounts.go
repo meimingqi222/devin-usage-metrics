@@ -390,7 +390,6 @@ func DropUnreadableAccountSnapshots(ctx context.Context, password, prevPassword 
 		return 0, err
 	}
 	var unreadable []string
-	opened := 0
 	for _, name := range files {
 		if !validAccountObject(name) {
 			return 0, errors.New("invalid account backup object name")
@@ -407,10 +406,6 @@ func DropUnreadableAccountSnapshots(ctx context.Context, password, prevPassword 
 			unreadable = append(unreadable, name)
 			continue
 		}
-		opened++
-	}
-	if len(files) > 0 && opened == 0 {
-		return 0, accounts.ErrBackupPassword
 	}
 	for _, name := range unreadable {
 		if err := t.delete(ctx, name); err != nil {
