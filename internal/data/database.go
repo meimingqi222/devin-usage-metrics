@@ -106,6 +106,8 @@ func loadDBs(ctx context.Context, d *model.Data, a model.Agent, refresh bool, pr
 		paths = files(d, a, []string{home(".gemini/antigravity/conversations"), home(".gemini/antigravity-cli/conversations")}, ".db")
 	case model.ZCode:
 		paths = []string{home(".zcode/cli/db/db.sqlite"), home("Library/Application Support/zcode/cli/db/db.sqlite")}
+	case model.RiverPilot:
+		paths = riverPilotPaths()
 	case model.Dim:
 		paths = []string{home(".dimcode-alpha/rust/dimcode.sqlite"), home(".dimcode/rust/dimcode.sqlite"), home(".dimcode/v2/dimcode.sqlite")}
 	default:
@@ -177,7 +179,7 @@ func loadDBs(ctx context.Context, d *model.Data, a model.Agent, refresh bool, pr
 					}
 				}
 				cached = databaseCache{signatures[p], base}
-			} else if previous != nil && len(existing) == 1 && a != model.Antigravity && a != model.Dim {
+			} else if previous != nil && len(existing) == 1 && a != model.Antigravity && a != model.Dim && a != model.RiverPilot {
 				cached = databaseCache{signatures[p], *previous}
 			}
 			covered := cached.Data.TurnsStart <= d.TurnsStart && cached.Data.TurnsEnd >= min(d.TurnsEnd, time.Now().Unix())
@@ -215,6 +217,8 @@ func loadDBs(ctx context.Context, d *model.Data, a model.Agent, refresh bool, pr
 						parseAG(sourceCtx, &part, db, strings.TrimSuffix(filepath.Base(p), ".db"), antigravitySource(p))
 					case model.Dim:
 						parseDim(sourceCtx, &part, db, dimSource(p))
+					case model.RiverPilot:
+						parseRiverPilot(sourceCtx, &part, db)
 					default:
 						parseSQLAgent(sourceCtx, &part, a, db)
 					}

@@ -92,7 +92,7 @@ func TestRunValidationAndHelp(t *testing.T) {
 	if e := cli.Run([]string{"--cli", "--help"}, &out, io.Discard); e != nil || !strings.Contains(out.String(), "--by-agent") {
 		t.Fatal(e, out.String())
 	}
-	for _, a := range []string{"all", "open_code", "pi-agent", "codebuddy", "mimo", "grok-build", "z-code", "step-code", "stepcode"} {
+	for _, a := range []string{"all", "open_code", "pi-agent", "codebuddy", "mimo", "grok-build", "z-code", "step-code", "stepcode", "riverpilot", "river-pilot", "river_pilot"} {
 		if e := cli.Run([]string{"--agent", a, "--since", "20260830", "--until", "20260830"}, io.Discard, io.Discard); e != nil {
 			t.Fatal(a, e)
 		}

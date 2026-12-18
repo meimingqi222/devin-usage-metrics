@@ -8,7 +8,7 @@
 
 ## 功能
 
-- 读取 Devin、Claude Code、Codex、Step Code、Antigravity、Grok Build、ZCode、OpenCode、pi-agent、omp、MimoCode、WorkBuddy / CodeBuddy、DimAgent、DeepSeek Harness 的本地历史。
+- 读取 Devin、Claude Code、Codex、Step Code、Antigravity、Grok Build、ZCode、OpenCode、pi-agent、omp、MimoCode、WorkBuddy / CodeBuddy、DimAgent、DeepSeek Harness、River Pilot 的本地历史。
 - 按日（15 天）/ 周（12 周）/ 月（12 个月）聚合，堆叠 Token 图、模型分布、自报/API 等价费用、设备筛选。
 - 最近 500 条会话、搜索、模型识别、Token 总数、时间范围、TTFT 中位数及续读命令。
 - Claude、Codex、Grok、Devin、Antigravity 实时配额，缓存过期标记与限流冷却；钥匙串访问需明确开启。
@@ -18,6 +18,8 @@
 - Claude / Codex 历史压缩回放、确认应用本机配置、外部修改保护及跨重启撤销。估算不预测质量、订阅配额或实际账单。
 - 默认关闭的 GitHub 身份验证 + 自建 API 同步；导入 v1/v2 历史，以内容寻址 v3 协议发布。
 - 原生桌面窗口与托盘配额面板，中英双语 UI 并记住选择。CLI 人类可读输出目前仍为英文，CSV 列名固定英文。
+
+- River Pilot（`--agent riverpilot`，兼容 `river-pilot` / `river_pilot`）：只读连接 `threads.sqlite` 的 `threads` 与 `events` 表，不读取登录凭证或应用配置。默认位置是 Windows `%LOCALAPPDATA%\river-pilot\threads.sqlite`、macOS `$HOME/Library/Application Support/river-pilot/threads.sqlite`、Linux `${XDG_DATA_HOME:-$HOME/.local/share}/river-pilot/threads.sqlite`；可设置 `RIVER_PILOT_HOME` 指定其数据目录（`$RIVER_PILOT_HOME/threads.sqlite`）。每个带用量的 `kind:call` 事件按完成时间生成一个 Turn（缺失时回退到开始时间），模型取 `routing.model`。River Pilot 的 `input_tokens` 已含缓存读取和写入、`output_tokens` 含推理 Token，导入时只拆分一次以避免重复累计。首字延迟与总耗时分别由 `startedAt`、`firstVisibleAt`、`completedAt` 计算，`responseId` 用于线程内去重；无用量或缺失开始时间的事件不生成 Turn，格式错误的 JSON 记录错误后继续读取。当前不读取 `archived_segments` 压缩归档段，因此超出实时事件列表的历史不在统计范围。
 
 ## 环境要求
 
