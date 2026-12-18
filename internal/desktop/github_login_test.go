@@ -60,7 +60,7 @@ func TestGitHubLoginOpensBrowserAndCopiesCode(t *testing.T) {
 	var copied string
 	var copyErr error
 	a.writeClipboard = func(text string) error { copied = text; return copyErr }
-	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.settingsView(c) }, 800, 780)
+	tt := newTester(func(c *ui.Context) { a.theme(c); a.settingsView(c) }, 800, 780)
 	click(t, tt, "复制验证码")
 	if copied != a.auth.UserCode || !tt.HasText("验证码已复制") {
 		t.Fatal("copy did not write the user code with success feedback")

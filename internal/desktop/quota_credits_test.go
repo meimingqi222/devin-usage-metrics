@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 )
 
@@ -27,8 +26,7 @@ func TestTraeCreditsCardFollowsCockpitTools(t *testing.T) {
 		Windows: []quota.Window{{Label: "Bonus credits", UsedPercent: 16.84}},
 	}}}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	capture(t, tt, "go-quota-trae-credits")
 	for _, want := range []string{"剩余积分", "3,012.61", "奖励积分", "(2)", "610.39 / 3,623"} {
 		if !tt.HasText(want) {
@@ -73,7 +71,7 @@ func TestTraeCreditsCardNamesWhatItCannotCount(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			a.accounts = []accountResult{{account: quota.Account{Key: "traecn-1", Provider: "traecn", Label: "cn@example.test"}, result: quota.Result{Credits: &c.credits}}}
 			a.lang = "en"
-			tt := ui.NewTester(a.View, 1240, 780)
+			tt := newTester(a.View, 1240, 780)
 			if !tt.HasText("Credits left") || !tt.HasText(c.want) || !tt.HasText("No record") {
 				t.Fatalf("card = %q, want %q", tt.Texts(), c.want)
 			}

@@ -19,8 +19,7 @@ import (
 // delete outright (and sync the removal).
 func TestDestructiveAccountActionsAskFirst(t *testing.T) {
 	a := accountFixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 
 	click(t, tt, "Remove")
 	tt.Frame()
@@ -60,8 +59,7 @@ func TestTurningSwitchingOffWithAccountSyncAsks(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.openAccounts()
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	tt.Frame()
 	// The toggle sits just left of its "On" status text.
 	on, ok := tt.Find("On")
@@ -90,8 +88,7 @@ func TestTurningSwitchingOffWithAccountSyncAsks(t *testing.T) {
 // account's.
 func TestQuotaCardKeepsAddEntryAndNamesPreview(t *testing.T) {
 	a := quotaFixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("+ Add account") {
 		t.Fatalf("add entry hidden with switching off: %q", tt.Texts())
 	}
@@ -102,8 +99,7 @@ func TestQuotaCardKeepsAddEntryAndNamesPreview(t *testing.T) {
 	}
 
 	b := accountFixture(t)
-	bt := ui.NewTester(b.View, 1240, 780)
-	bt.SetScale(2)
+	bt := newTester(b.View, 1240, 780)
 	click(t, bt, "home@example.com")
 	bt.Frame()
 	if !bt.HasText("Previewing home@example.com · not in use") {
@@ -209,8 +205,7 @@ func TestSkippedAccountIsNamedWhereItIsManaged(t *testing.T) {
 	a.accountSync.result.Total = 1
 	a.accountSync.result.Skipped = []accounts.SkippedAccount{{Provider: "claude", ProfileID: "home", Label: "home@example.com", Reason: accounts.SkipMissingCopy}}
 	a.openAccounts()
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("1 个账号未同步") || !tt.HasText("本机缺少登录副本，未同步。请重新登录或移除。") {
 		t.Fatalf("skipped account not reported: %q", tt.Texts())
 	}
@@ -224,8 +219,7 @@ func TestRemoveOthersWaitsForTheAccountsInUse(t *testing.T) {
 	a := accountFixture(t)
 	a.screen = "history"
 	a.openAccounts()
-	tt := ui.NewTester(a.View, 1240, 1600)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 1600)
 	// The footer sits at the bottom of the manager's scroll area.
 	scrollManagerToEnd(t, tt)
 	if r, _ := tt.Find("Remove other saved accounts (finding the accounts in use…)"); r.W == 0 {
@@ -277,8 +271,7 @@ func TestDangerConfirmDefaultsToCancel(t *testing.T) {
 	a := accountFixture(t)
 	a.screen = "history"
 	a.openAccounts()
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "Remove home@example.com")
 	tt.Frame()
 	if !tt.Focused("Cancel") {
@@ -324,8 +317,7 @@ func signInFixture(t *testing.T) {
 // long address.
 func TestTruncatedAccountNameShowsInFull(t *testing.T) {
 	a := quotaFixture(t)
-	tt := ui.NewTester(a.View, 1240, 1000)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 1000)
 	const long = "a-very-long-account-label-that-must-ellipsize@example.com"
 	count := func() int {
 		n := 0

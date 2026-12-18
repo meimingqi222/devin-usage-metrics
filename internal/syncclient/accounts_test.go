@@ -19,7 +19,13 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncdiag"
 )
 
-const accountTestPassword = "fixture123" // Exercise sync at the 10-character minimum.
+// Fixture keys use the production master-key shape (unpadded base64url of 32
+// bytes) so sync tests exercise the high-entropy envelope path rather than
+// the human-password stretch. They are deliberately repetitive — no real key
+// looks like this. Human-password envelopes remain covered in the accounts
+// package tests and the rotation test below.
+const accountTestPassword = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+const accountOtherKey = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 
 type accountServerFixture struct {
 	mu              sync.Mutex
@@ -231,7 +237,7 @@ func TestEncryptedAccountSyncTwoDevicesAndWrongPassword(t *testing.T) {
 	for _, key := range []string{"HOME", "USERPROFILE", "APPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "LOCALAPPDATA"} {
 		t.Setenv(key, secondRoot)
 	}
-	if _, err := SyncAccounts(context.Background(), second, "incorrect-password", scope, ""); !errors.Is(err, accounts.ErrBackupPassword) {
+	if _, err := SyncAccounts(context.Background(), second, accountOtherKey, scope, ""); !errors.Is(err, accounts.ErrBackupPassword) {
 		t.Fatalf("wrong password: %v", err)
 	}
 	cloud.mu.Lock()
@@ -284,7 +290,7 @@ func TestSyncAccountsPasswordRotation(t *testing.T) {
 	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
 	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
 	defer ts.Close()
-	const newPassword = "rotated-passphrase"
+	const newPassword = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
 	first, scope := accountSyncDevice(t, ts.URL, "device-one")
 	firstRoot := os.Getenv("APPDATA")
 	addSyncAccount(t, first, "first@example.test", "private-first-token")
@@ -352,7 +358,7 @@ func TestDeleteOwnAccountSnapshotAndUnreadable(t *testing.T) {
 	if _, err := SyncAccounts(context.Background(), second, accountTestPassword, scope, ""); err != nil {
 		t.Fatal(err)
 	}
-	stale, err := accounts.SealBackup(accounts.Backup{Version: 1}, "stale-password-xx")
+	stale, err := accounts.SealBackup(accounts.Backup{Version: 1}, "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -760,7 +766,7 @@ func TestDropUnreadableWithoutAnyReadableSnapshot(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
 	defer ts.Close()
 	accountSyncDevice(t, ts.URL, "device-one")
-	stale, err := accounts.SealBackup(accounts.Backup{Version: 1}, "stale-password-xx")
+	stale, err := accounts.SealBackup(accounts.Backup{Version: 1}, "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
 	if err != nil {
 		t.Fatal(err)
 	}

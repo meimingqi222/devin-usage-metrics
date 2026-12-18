@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/accounts"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 )
@@ -154,8 +153,7 @@ func TestAntigravityRosterMatchesManager(t *testing.T) {
 	}
 	a.profiles = profiles
 	a.accounts = quotaRoster(a.accountStore, profiles, []quota.Account{live})
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("4 个账号") {
 		t.Fatalf("incorrect count: %q", tt.Texts())
 	}

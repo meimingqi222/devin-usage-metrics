@@ -37,7 +37,7 @@ func TestAccountBackupExportPreviewAndImport(t *testing.T) {
 	a.screen = "accounts"
 	file := filepath.Join(t.TempDir(), "test.aumaccounts")
 	a.accountBackupFile = func(save bool, title string) (string, error) { return file, nil }
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "Export accounts")
 	click(t, tt, "Browse…")
 	settleAccountBackup(t, a)
@@ -81,7 +81,7 @@ func TestAccountBackupExportPreviewAndImport(t *testing.T) {
 func TestAccountSyncSettingsLockAndEndpointChange(t *testing.T) {
 	a := fixture(t)
 	a.settings = true
-	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.settingsView(c); a.accountBackupDialog(c) }, 800, 780)
+	tt := newTester(func(c *ui.Context) { a.theme(c); a.settingsView(c); a.accountBackupDialog(c) }, 800, 780)
 	// Settings keeps the GitHub sign-in; account sync itself moved to the
 	// Accounts page, and the sync tab points there.
 	if !tt.HasText("Account sync is managed on the Accounts page.") {

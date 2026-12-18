@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/updater"
 )
 
@@ -57,7 +56,7 @@ func TestFailedInstallShowsItsError(t *testing.T) {
 	a.release = updater.Release{Version: "0.3.1"}
 	a.payload = filepath.Join(t.TempDir(), "devin-usage-metrics.exe")
 	a.settingsUI.updateOpen = true
-	tt := ui.NewTester(a.updateDialog, 800, 600)
+	tt := newTester(a.updateDialog, 800, 600)
 	click(t, tt, "Install and restart")
 	if quit || a.settingsUI.updateMessage == "" || !tt.HasText(a.settingsUI.updateMessage) || tt.HasText("Update ready. Restart to install.") || !tt.HasText("Update failed") || !tt.HasText("Retry") {
 		t.Fatalf("install error hidden: quit=%v message=%q texts=%v", quit, a.settingsUI.updateMessage, tt.Texts())
@@ -69,7 +68,7 @@ func TestFailedInstallShowsItsError(t *testing.T) {
 	a.payload = ""
 	a.settingsUI.updateMessage = "Already up to date"
 	a.settingsUI.updateFailed = false
-	upToDate := ui.NewTester(a.updateDialog, 800, 600)
+	upToDate := newTester(a.updateDialog, 800, 600)
 	if !upToDate.HasText("v"+updater.CurrentVersion) || !upToDate.HasText("Later") || !upToDate.HasText("Check for updates") {
 		t.Fatalf("up-to-date dialog: %v", upToDate.Texts())
 	}

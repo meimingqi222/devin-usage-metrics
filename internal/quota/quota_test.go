@@ -37,6 +37,7 @@ func fixtureHome(t *testing.T) {
 	t.Setenv("HOME", h)
 	t.Setenv("USERPROFILE", h)
 	t.Setenv("APPDATA", filepath.Join(h, ".config"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(h, "local"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(h, ".config"))
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -443,6 +444,9 @@ func TestAntigravityStateTokenCarriesEmail(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if _, err := db.Execute(context.Background(), "PRAGMA synchronous = OFF"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.Execute(context.Background(), "CREATE TABLE ItemTable(key TEXT, value TEXT)"); err != nil {
 		t.Fatal(err)
 	}
@@ -593,6 +597,9 @@ func TestSameAntigravityPool(t *testing.T) {
 }
 
 func TestCodexSecureFileRoundTrip(t *testing.T) {
+	oldFactor := codexSecureWorkFactor
+	codexSecureWorkFactor = 10
+	t.Cleanup(func() { codexSecureWorkFactor = oldFactor })
 	passphrase := base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901"))
 	doc := object{"version": float64(1), "secrets": object{codexAuthSecret: `{"tokens":{"access_token":"a","refresh_token":"r"}}`}}
 	ciphertext, err := encodeCodexSecureFile(doc, passphrase)

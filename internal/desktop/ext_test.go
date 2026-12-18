@@ -26,7 +26,7 @@ func TestExtMatrixListsLocalMCP(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Claude: true, model.Codex: true, model.Antigravity: true, model.OpenCode: true, model.WorkBuddy: true, model.Pi: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("MCP 与 Skills") {
 		t.Fatalf("missing sidebar entry: %q", tt.Texts())
 	}
@@ -60,7 +60,7 @@ func TestExtSkillsInheritedFromShared(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Claude: true, model.Codex: true, model.Antigravity: true, model.OpenCode: true, model.WorkBuddy: true, model.Pi: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 	click(t, tt, "已安装 Skills")
@@ -103,7 +103,7 @@ func TestExtWriteKeepsRowsWhenAgentFileBad(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Claude: true, model.Codex: true, model.Antigravity: true, model.OpenCode: true, model.WorkBuddy: true, model.Pi: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 	if !tt.HasText("github") {
@@ -125,33 +125,19 @@ func waitExt(t *testing.T, a *App, tt *ui.Tester) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		tt.Frame()
+		a.drain()
+		if a.extUI.queued != nil && !a.busy["ext"] {
+			tt.Frame()
+			continue
+		}
 		if a.extUI.loaded && !a.busy["ext"] {
+			tt.Frame()
 			return
 		}
 		// Rendering alone can starve the inventory goroutine on Windows.
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("ext inventory did not load: busy=%v msg=%q", a.busy["ext"], a.message)
-}
-
-func TestExtColumnsIncludeConfiguredAgentWithoutSessions(t *testing.T) {
-	a := fixture(t)
-	home := os.Getenv("HOME")
-	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".codex/config.toml"), []byte("[mcp_servers.github]\ncommand = \"npx\"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a.installed = map[model.Agent]bool{model.Claude: true}
-	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
-	click(t, tt, "MCP 与 Skills")
-	waitExt(t, a, tt)
-	if !tt.HasText("✓ Codex") {
-		t.Fatalf("Codex has config but no pill: %q", tt.Texts())
-	}
 }
 
 func TestExtPausedPillTurnsBackOn(t *testing.T) {
@@ -164,9 +150,10 @@ func TestExtPausedPillTurnsBackOn(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("[mcp_servers.github]\ncommand = \"npx\"\nenabled = false\nstartup_timeout_sec = 30\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	a.installed = map[model.Agent]bool{model.Codex: true}
+	// Codex has no recorded sessions here, verifying configured agents still get a column.
+	a.installed = map[model.Agent]bool{model.Claude: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 	click(t, tt, "– Codex")
@@ -186,7 +173,7 @@ func TestExtPausedPillTurnsBackOn(t *testing.T) {
 func TestExtConfirmedWriteWaitsForBusyJob(t *testing.T) {
 	a := fixture(t)
 	a.installed = map[model.Agent]bool{model.Claude: true}
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	ran := false
 	a.busy["ext"] = true
 	a.extUI.queued = func() error { ran = true; return nil }
@@ -199,32 +186,6 @@ func TestExtConfirmedWriteWaitsForBusyJob(t *testing.T) {
 	if !ran {
 		t.Fatal("confirmed write was dropped")
 	}
-}
-
-func TestExtMCPShowsDisabledPlacement(t *testing.T) {
-	a := fixture(t)
-	home := os.Getenv("HOME")
-	if err := os.WriteFile(filepath.Join(home, ".claude.json"), []byte(`{"mcpServers":{"github":{"command":"npx"}}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(home, ".codex"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".codex/config.toml"), []byte("[mcp_servers.github]\ncommand = \"npx\"\nenabled = false\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	a.installed = map[model.Agent]bool{model.Claude: true, model.Codex: true}
-	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
-	click(t, tt, "MCP 与 Skills")
-	waitExt(t, a, tt)
-	if !tt.HasText("✓ Claude Code") || !tt.HasText("– Codex") || tt.HasText("✓ Codex") {
-		t.Fatalf("disabled Codex shown as on: %q", tt.Texts())
-	}
-	if tt.HasText("已停用") {
-		t.Fatalf("row tagged disabled while Claude is on: %q", tt.Texts())
-	}
-	capture(t, tt, "ext-mcp-disabled")
 }
 
 func TestExtMCPDriftExplainsAndSyncs(t *testing.T) {
@@ -242,7 +203,7 @@ func TestExtMCPDriftExplainsAndSyncs(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Claude: true, model.Codex: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 	if !tt.HasText("配置不一致：1 处") {
@@ -275,7 +236,7 @@ func TestExtMCPCardNoRedundantButtons(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Claude: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 
@@ -309,7 +270,7 @@ func TestExtMCPModalDisable(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Codex: true, model.Claude: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 
@@ -339,9 +300,13 @@ func TestExtMCPModalDisable(t *testing.T) {
 	if a.extUI.mcpModalOpen {
 		t.Fatal("modal did not close after clicking pause")
 	}
-	if !tt.HasText("– Codex") {
+	if !tt.HasText("✓ Claude Code") || !tt.HasText("– Codex") || tt.HasText("✓ Codex") {
 		t.Fatalf("pill not showing paused state: %q", tt.Texts())
 	}
+	if tt.HasText("已停用") {
+		t.Fatalf("row tagged disabled while Claude is on: %q", tt.Texts())
+	}
+	capture(t, tt, "ext-mcp-disabled")
 	b, _ := os.ReadFile(cfg)
 	if !strings.Contains(string(b), "enabled = false") || !strings.Contains(string(b), "startup_timeout_sec = 40") {
 		t.Fatalf("config file was not updated with enabled = false: %s", b)
@@ -367,7 +332,7 @@ func TestExtSkillDescriptionAndSearchFilter(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Codex: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 	click(t, tt, "已安装 Skills")
@@ -410,7 +375,7 @@ func TestExtAgentFilterDropdown(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Claude: true, model.Codex: true}
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP 与 Skills")
 	waitExt(t, a, tt)
 
@@ -456,7 +421,7 @@ func TestExtEnglishRenderNoFormattingErrors(t *testing.T) {
 	}
 	a.installed = map[model.Agent]bool{model.Claude: true, model.Codex: true, model.Antigravity: true}
 	a.lang = "en"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "MCP & Skills")
 	waitExt(t, a, tt)
 
@@ -486,7 +451,7 @@ func TestExtUpdateAffordancesOnlyForSupportedRows(t *testing.T) {
 		{Name: "current", Summary: "npx -y pkg@1.3.0", ByAgent: map[model.Agent]ext.Placement{model.Claude: place}, Update: ext.UpdateInfo{Supported: true, Checked: true, Current: "1.3.0", Latest: "1.3.0"}},
 		{Name: "floating", Summary: "npx -y pkg", ByAgent: map[model.Agent]ext.Placement{model.Claude: place}},
 	}
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	texts := tt.Texts()
 	if !tt.HasText("Update to 1.3.0") {
 		t.Fatalf("available MCP update missing: %q", texts)

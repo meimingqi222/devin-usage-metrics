@@ -145,6 +145,9 @@ func (a *App) drain() {
 	}
 }
 
+// freeOSMemory releases unused heap pages to the OS after heavy jobs; tests swap it out.
+var freeOSMemory = debug.FreeOSMemory
+
 func (a *App) work(key string, fn func() func()) {
 	if a.busy[key] {
 		return
@@ -155,7 +158,7 @@ func (a *App) work(key string, fn func() func()) {
 		// Collections peak several times the data they keep; without this the
 		// GC keeps the freed pages and the tray's RSS stays at the high-water
 		// mark for the life of the process.
-		debug.FreeOSMemory()
+		freeOSMemory()
 		a.post(func() {
 			delete(a.busy, key)
 			if done != nil {
@@ -460,7 +463,7 @@ func (a *App) ensureRemote() {
 		if len(a.remoteTurns) > 0 {
 			a.remoteTurns = nil
 			a.invalidateDerived()
-			debug.FreeOSMemory()
+			freeOSMemory()
 		}
 		return
 	}

@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/accounts"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 )
@@ -36,8 +35,7 @@ func accountFixture(t *testing.T) *App {
 
 func TestQuotaCardAccountSwitcher(t *testing.T) {
 	a := accountFixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("work@example.com") {
 		t.Fatalf("active account missing: %q", tt.Texts())
 	}
@@ -57,8 +55,7 @@ func TestQuotaCardAccountSwitcher(t *testing.T) {
 
 func TestAccountsManagerDialog(t *testing.T) {
 	a := accountFixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	click(t, tt, "Accounts")
 	tt.Frame()
 	for _, text := range []string{"Account switching", "Claude Code", "work@example.com", "home@example.com", "Add account", "Remove other saved accounts"} {
@@ -82,8 +79,7 @@ func TestAccountsManagerDialog(t *testing.T) {
 func TestDedicatedAddBackupModalAndCleanManager(t *testing.T) {
 	a := accountFixture(t)
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 
 	// 1. Click + 备用号 on the Antigravity card
 	a.openAddAccount("antigravity")
@@ -124,8 +120,7 @@ func TestDevinAccountManagerImport(t *testing.T) {
 	a := accountFixture(t)
 	a.lang = "zh"
 	a.screen = "accounts"
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("Devin") || !tt.HasText("添加 Devin 账号") {
 		t.Fatalf("Devin manager section missing: %q", tt.Texts())
 	}
@@ -137,9 +132,10 @@ func TestDevinAccountManagerImport(t *testing.T) {
 	click(t, tt, "导入 Devin 账号")
 	deadline := time.Now().Add(3 * time.Second)
 	for a.busy["devin-add"] && time.Now().Before(deadline) {
-		tt.Frame()
+		a.drain()
 		time.Sleep(time.Millisecond)
 	}
+	tt.Frame()
 	if a.busy["devin-add"] {
 		t.Fatal("Devin import did not finish")
 	}
@@ -151,8 +147,7 @@ func TestDevinAccountManagerImport(t *testing.T) {
 func TestTrayAccountSwitcher(t *testing.T) {
 	a := accountFixture(t)
 	a.accounts = []accountResult{{account: quota.Account{Key: "claude", Provider: "claude", Label: "work@example.com"}, result: quota.Result{Plan: "Max", Windows: []quota.Window{{Label: "5h", UsedPercent: 20, ResetsAt: time.Now().Add(time.Hour).Unix()}}}}}
-	tt := ui.NewTester(a.trayView, trayWidth, 520)
-	tt.SetScale(2)
+	tt := newTester(a.trayView, trayWidth, 520)
 	if err := tt.Click("Account switcher"); err != nil {
 		t.Fatal(err)
 	}
@@ -169,8 +164,7 @@ func TestTrayAccountSwitcher(t *testing.T) {
 	if !pageShown || !a.accountsOpen() {
 		t.Fatalf("tray did not open the Accounts page: shown=%v screen=%q", pageShown, a.screen)
 	}
-	main := ui.NewTester(a.View, 1240, 900)
-	main.SetScale(2)
+	main := newTester(a.View, 1240, 900)
 	if !main.HasText("Switches the agent's own sign-in.") || !main.HasText("home@example.com") {
 		t.Fatalf("accounts page missing: %q", main.Texts())
 	}
@@ -228,7 +222,7 @@ func TestAccountSwitchFromMenuWritesLive(t *testing.T) {
 	defer cancel() // quota refresh after the switch must not reach the network
 	a.ctx = ctx
 
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if err := tt.Click("Account switcher"); err != nil {
 		t.Fatal(err)
 	}
@@ -248,9 +242,10 @@ func TestAccountSwitchFromMenuWritesLive(t *testing.T) {
 	click(t, tt, "Switch")
 	deadline := time.Now().Add(5 * time.Second)
 	for (a.accountUI.switching["claude"] || a.busy["switch/claude"]) && time.Now().Before(deadline) {
-		tt.Frame()
-		time.Sleep(10 * time.Millisecond)
+		a.drain()
+		time.Sleep(2 * time.Millisecond)
 	}
+	tt.Frame()
 	if a.accountUI.switching["claude"] {
 		t.Fatalf("switch did not finish: busy=%v msg=%+v", a.busy, a.accountUI.message)
 	}
@@ -286,7 +281,7 @@ func TestDevinSwitchWithoutLiveCLIAccount(t *testing.T) {
 	}
 	a.profiles = a.accountStore.List()
 	a.accounts = nil // no live Devin CLI account was discovered
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel() // the post-switch quota refresh must not reach the network
 	a.ctx = ctx
 	a.startSwitch("devin", profile.ID, false)
@@ -322,7 +317,7 @@ func TestDuplicateAccountNamesGetShortSuffix(t *testing.T) {
 		accounts.Profile{ID: "bbbb2222", Provider: "antigravity", Label: "Antigravity", Kind: "keychain", Writable: true},
 	)
 	a.screen = "accounts"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("Antigravity (aaaa)") || !tt.HasText("Antigravity (bbbb)") {
 		t.Fatalf("duplicate names not distinguished: %q", tt.Texts())
 	}
@@ -346,8 +341,7 @@ func TestParallelQuotaDashboardAndSwitch(t *testing.T) {
 			profileID: "home",
 		},
 	}
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 
 	// Both accounts are visible simultaneously on the dashboard tabs
 	if !tt.HasText("work@example.com") || !tt.HasText("home@example.com") {
@@ -368,8 +362,7 @@ func TestParallelQuotaDashboardAndSwitch(t *testing.T) {
 	}
 
 	// Test Tray also reflects both accounts
-	trayTester := ui.NewTester(a.trayView, trayWidth, 520)
-	trayTester.SetScale(2)
+	trayTester := newTester(a.trayView, trayWidth, 520)
 	if !trayTester.HasText("work@example.com") || !trayTester.HasText("home@example.com") {
 		t.Fatalf("tray should show both accounts: %q", trayTester.Texts())
 	}
@@ -384,8 +377,7 @@ func TestParallelQuotaDashboardAndSwitch(t *testing.T) {
 func TestAddAccountDialogUnsupportedAndLoginError(t *testing.T) {
 	a := accountFixture(t)
 	a.lang = "zh"
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 
 	// WorkBuddy AI cannot sign in inside the app: the button is disabled and
 	// the dialog explains the account is picked up on the next refresh.

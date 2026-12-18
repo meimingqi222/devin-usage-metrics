@@ -168,10 +168,17 @@ func decodeCodexSecureFile(ciphertext []byte, passphrase string) (object, error)
 	return doc, nil
 }
 
+// codexSecureWorkFactor overrides age's default scrypt work factor when nonzero;
+// production leaves it at 0 (age's default), and unit tests lower it.
+var codexSecureWorkFactor = 0
+
 func encodeCodexSecureFile(doc object, passphrase string) ([]byte, error) {
 	recipient, err := age.NewScryptRecipient(passphrase)
 	if err != nil {
 		return nil, err
+	}
+	if codexSecureWorkFactor > 0 {
+		recipient.SetWorkFactor(codexSecureWorkFactor)
 	}
 	plain, err := json.Marshal(doc)
 	if err != nil {

@@ -148,6 +148,8 @@ func TestAccountSyncPairsAndSurvivesTemporaryFailure(t *testing.T) {
 	if syncclient.ReadAccountSyncConfig().Enabled {
 		t.Fatal("turning off sync retained its enabled state")
 	}
+	// Drain background drop jobs before defer ts.Close() shuts down the server.
+	waitIdle(t, a)
 }
 
 func TestAccountSyncSettingsAreReadable(t *testing.T) {
@@ -172,7 +174,7 @@ func TestAccountSyncSettingsAreReadable(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.accountSync = accountSyncState{key: "fixture-master-key", scope: "fixture-scope", migration: true, lastAt: time.Now().Add(-2 * time.Minute), result: syncclient.AccountSyncResult{SyncResult: accounts.SyncResult{Total: 3}, Devices: 2, Unreadable: 1}}
-	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.accountsView(c); a.accountBackupDialog(c) }, 800, 780)
+	tt := newTester(func(c *ui.Context) { a.theme(c); a.accountsView(c); a.accountBackupDialog(c) }, 800, 780)
 	if !tt.HasText("已同步 3 个账号 · 来自 2 台设备 · 2 分钟前") {
 		t.Fatal("sync status does not tell the user what is synchronized")
 	}
@@ -206,7 +208,7 @@ func TestAccountSyncSetupOffersSignInWhenCachedSessionIsInvalid(t *testing.T) {
 	if !a.backupUI.open || !a.accountSync.authRequired || syncclient.ReadAccountSyncConfig().Enabled {
 		t.Fatal("invalid sign-in did not leave setup recoverable")
 	}
-	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.settingsView(c); a.accountBackupDialog(c) }, 800, 780)
+	tt := newTester(func(c *ui.Context) { a.theme(c); a.settingsView(c); a.accountBackupDialog(c) }, 800, 780)
 	if !tt.HasText("前往 GitHub 登录") {
 		t.Fatal("setup has no sign-in recovery action")
 	}
@@ -312,7 +314,7 @@ func TestAccountSyncDisableRequiresConfirmation(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.accountSync = accountSyncState{key: "fixture-master-key", scope: "fixture-scope"}
-	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.accountsView(c); a.accountSyncConfirms(c); a.accountBackupDialog(c) }, 800, 780)
+	tt := newTester(func(c *ui.Context) { a.theme(c); a.accountsView(c); a.accountSyncConfirms(c); a.accountBackupDialog(c) }, 800, 780)
 	a.accountSync.pendingOff = true
 	tt.Frame()
 	if !tt.HasText("关闭账号同步？") {
@@ -351,7 +353,7 @@ func TestAccountsPageOwnsAccountSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.openAccounts()
-	tt := ui.NewTester(a.View, 1240, 900)
+	tt := newTester(a.View, 1240, 900)
 	if !tt.HasText("先在 设置 › 多设备同步 中登录 GitHub，即可同步账号。") {
 		t.Fatalf("the accounts page hides that account sync needs a sign-in: %q", tt.Texts())
 	}
@@ -579,7 +581,7 @@ func TestLegacyOnlyCloudOffersMigration(t *testing.T) {
 	}
 	// Seed the server with a snapshot sealed with the retired user password,
 	// as pre-pairing versions published it. Foreign digest, foreign data.
-	legacyPassword := "legacy-password-0123456789"
+	legacyPassword := "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
 	backup := accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: "claude", Name: "legacy@example.test", ModifiedAt: time.Now().UnixNano(), Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "legacy@example.test", "accessToken": "fixture-token-value"}}}}}
 	raw, err := accounts.SealBackup(backup, legacyPassword)
 	if err != nil {

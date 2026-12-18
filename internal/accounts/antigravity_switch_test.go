@@ -584,6 +584,10 @@ func TestWriteAntigravityStateMergesTopicAndClearsStaleKeys(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Execute(ctx, "PRAGMA synchronous = OFF"); err != nil {
+		db.Close()
+		t.Fatal(err)
+	}
 	oldEntry := func(access string) []byte {
 		info := pbString(1, access)
 		info = append(info, pbString(2, "Bearer")...)

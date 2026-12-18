@@ -13,7 +13,7 @@ func TestSettingsTabsAndDraftCancel(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.settings = true
-	tt := ui.NewTester(a.settingsView, 800, 700)
+	tt := newTester(a.settingsView, 800, 700)
 	if !tt.HasText("Self-hosted sync API") || tt.HasText("Add Devin account") {
 		t.Fatalf("incorrect settings content: %v", tt.Texts())
 	}
@@ -34,7 +34,7 @@ func TestSettingsSaveNormalizesEndpointAndDisablesSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.settings = true
-	tt := ui.NewTester(a.settingsView, 800, 700)
+	tt := newTester(a.settingsView, 800, 700)
 	a.settingsUI.apiURL = "  https://new.example///  "
 	click(t, tt, "Save")
 	cfg := syncclient.ReadConfig()
@@ -47,7 +47,7 @@ func TestSettingsSourceLabelsAndControlGeometry(t *testing.T) {
 	a := fixture(t)
 	a.lang = "zh"
 	a.settings = true
-	tt := ui.NewTester(func(c *ui.Context) {
+	tt := newTester(func(c *ui.Context) {
 		a.theme(c)
 		a.settingsView(c)
 	}, 800, 700)

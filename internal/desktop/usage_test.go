@@ -12,8 +12,7 @@ import (
 // between all tokens, tokens without cache reads, and cost.
 func TestUsageOverviewAndChartModes(t *testing.T) {
 	a := fixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	// 197K in total, of which 140K are cache reads: 140K of 188K prompt
 	// tokens. Model I/O is 45K new input plus 9K output.
 	// The window is the 15 days ending today.

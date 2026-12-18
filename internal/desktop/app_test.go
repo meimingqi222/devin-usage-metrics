@@ -41,7 +41,7 @@ func fixture(t testing.TB) *App {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for k, v := range map[string]string{"HOME": h, "USERPROFILE": h, "APPDATA": filepath.Join(h, "config"), "XDG_CONFIG_HOME": filepath.Join(h, "config"), "XDG_CACHE_HOME": filepath.Join(h, "cache"), "LANG": "en_US.UTF-8", "DEVIN_USAGE_DISABLE_MODELS_FETCH": "1", "PI_CONFIG_DIR": "", "PI_CODING_AGENT_DIR": "", "STEPCODE_HOME": ""} {
+	for k, v := range map[string]string{"HOME": h, "USERPROFILE": h, "APPDATA": filepath.Join(h, "config"), "LOCALAPPDATA": filepath.Join(h, "local"), "XDG_CONFIG_HOME": filepath.Join(h, "config"), "XDG_CACHE_HOME": filepath.Join(h, "cache"), "LANG": "en_US.UTF-8", "DEVIN_USAGE_DISABLE_MODELS_FETCH": "1", "PI_CONFIG_DIR": "", "PI_CODING_AGENT_DIR": "", "STEPCODE_HOME": ""} {
 		t.Setenv(k, v)
 	}
 	t.Cleanup(quota.ForgetTestCredential)
@@ -94,11 +94,16 @@ func capture(t *testing.T, tt *ui.Tester, name string) {
 func settleCompaction(t testing.TB, tt *ui.Tester, a *App) {
 	t.Helper()
 	deadline := time.Now().Add(10 * time.Second)
+	tt.Frame()
 	for {
-		tt.Frame()
+		a.drain()
 		s := a.compactionUI
-		if !a.busy["compaction"] && s.hasReport && s.ready == s.requested {
-			return
+		if !a.busy["compaction"] {
+			tt.Frame()
+			s = a.compactionUI
+			if !a.busy["compaction"] && s.hasReport && s.ready == s.requested {
+				return
+			}
 		}
 		if time.Now().After(deadline) {
 			t.Fatal("compaction replay did not finish")
@@ -116,8 +121,7 @@ func click(t *testing.T, tt *ui.Tester, text string) {
 
 func TestDashboardFiltersAndSessionNavigation(t *testing.T) {
 	a := fixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("197.0") {
 		t.Fatalf("wrong total: %q", tt.Texts())
 	}
@@ -210,8 +214,7 @@ func TestQuotaCompactionAndSettingsStates(t *testing.T) {
 	a := fixture(t)
 	a.screen = "quota"
 	a.accounts = []accountResult{{account: quota.Account{Key: "fixture", Provider: "Claude", Label: "Fixture account"}, result: quota.Result{Plan: "Max", Windows: []quota.Window{{Label: "5-hour", UsedPercent: 37.5, ResetsAt: time.Now().Add(time.Hour).Unix()}, {Label: "7-day", UsedPercent: 82, ResetsAt: time.Now().AddDate(0, 0, 3).Unix()}}, Stale: "Cached · rate limited; retry later"}}}
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("38%") || !tt.HasText("82%") {
 		t.Fatal("quota percentages missing")
 	}
@@ -266,8 +269,7 @@ func TestCompactionRequiresConfirmationAndSupportsUndo(t *testing.T) {
 		}
 	}
 	a.storeLoaded(model.Codex, d)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	settleCompaction(t, tt, a)
 	capture(t, tt, "go-compaction-recommendation")
 	click(t, tt, "Apply recommendation")
@@ -307,7 +309,7 @@ func TestDerivedCostsUpdateWithoutMixingDevices(t *testing.T) {
 	a.storeLoaded(model.Claude, model.Data{Sessions: []model.Session{s}, Turns: []model.Turn{{Agent: model.Claude, DeviceID: s.DeviceID, SessionKey: s.Key, CreatedAt: now, InputTokens: 10, RecordedCost: &localPrice}}})
 	a.remote = model.Data{Sessions: []model.Session{r}, Turns: []model.Turn{{Agent: model.Claude, DeviceID: r.DeviceID, SessionKey: r.Key, CreatedAt: now, InputTokens: 20, RecordedCost: &remotePrice}}}
 	a.remoteTurns = a.remote.Turns
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("$9.50") {
 		t.Fatal("incorrect initial aggregate")
 	}
@@ -347,7 +349,7 @@ func TestAgentSwitchDropsLoadedDataAndReloadDiscoversNewFiles(t *testing.T) {
 	if err := os.WriteFile(p, []byte(line), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	wait := func(agent model.Agent) {
 		t.Helper()
 		deadline := time.Now().Add(60 * time.Second)
@@ -401,7 +403,7 @@ func BenchmarkDashboardRedraw(b *testing.B) {
 			}
 			a.storeLoaded(model.Claude, d)
 			a.remote, a.tab = model.Data{}, tab
-			tt := ui.NewTester(a.View, 1240, 780)
+			tt := newTester(a.View, 1240, 780)
 			if tab == "sessions" && !tt.HasText("$2.00") {
 				b.Fatal("wrong session cost")
 			}
@@ -435,8 +437,7 @@ func TestCompactionExplainsRiskAdjustedRejection(t *testing.T) {
 	}
 	a.agent, a.tab = model.Codex, "compaction"
 	a.storeLoaded(model.Codex, d)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	settleCompaction(t, tt, a)
 	if !tt.HasText("The best alternative") || !tt.HasText("Keeping the current threshold.") {
 		t.Fatalf("missing drift explanation: %q", tt.Texts())
@@ -450,7 +451,7 @@ func TestCompactionExplainsRiskAdjustedRejection(t *testing.T) {
 func TestCompactionReplayRunsOncePerInput(t *testing.T) {
 	a := fixture(t)
 	a.agent, a.tab = model.Codex, "compaction"
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	settleCompaction(t, tt, a)
 	key := a.compactionUI.ready
 	for i := 0; i < 5; i++ {
@@ -474,7 +475,7 @@ func TestCompactionStatusIsLocalized(t *testing.T) {
 		d.Turns = append(d.Turns, model.Turn{Agent: model.Codex, SessionKey: "s", DeviceID: a.localID, DeviceName: "Workstation", ContextStream: "main", CreatedAt: time.Now().Add(-time.Hour).Unix() + int64(i), Model: "gpt-5.2", InputTokens: 1000, CacheReadTokens: float64(20000 + i*1000)})
 	}
 	a.storeLoaded(model.Codex, d)
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	settleCompaction(t, tt, a)
 	if tt.HasText("not_enough_compactions") || !tt.HasText("Too few compactions: at least 3 suspected compactions are required. No default threshold is guessed.") {
 		t.Fatalf("status not explained: %q", tt.Texts())
@@ -499,7 +500,7 @@ func TestCompactionExplainsUncalibratedBaseline(t *testing.T) {
 		}
 	}
 	a.storeLoaded(model.Codex, d)
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	settleCompaction(t, tt, a)
 	if !tt.HasText("Low confidence") || tt.HasText("Already optimal") {
 		t.Fatalf("uncalibrated baseline not flagged: %q", tt.Texts())
@@ -512,7 +513,7 @@ func TestFirstLoadShowsLoadingInsteadOfEmptyUsage(t *testing.T) {
 	a.loadedAgent = ""
 	a.hasLoaded = false
 	a.busy[string(a.agent)] = true
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("Reading local agent usage data") || tt.HasText("No usage in this period. Select another agent or previous period.") {
 		t.Fatalf("first load must not look empty: %q", tt.Texts())
 	}
@@ -539,7 +540,7 @@ func TestCompactionApplyDisabledUnderEnvironmentOverride(t *testing.T) {
 		}
 	}
 	a.storeLoaded(model.Claude, d)
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	settleCompaction(t, tt, a)
 	if !tt.HasText("An environment variable overrides compaction. Remove it before applying.") {
 		t.Fatalf("override not explained: %q", tt.Texts())

@@ -95,13 +95,16 @@ func TestLogRotationAndUnavailableDirectory(t *testing.T) {
 }
 
 func TestStalledTransferEmitsHeartbeatAndFinishesOnDeadline(t *testing.T) {
+	oldInterval := transferHeartbeatInterval
+	transferHeartbeatInterval = 5 * time.Millisecond
+	t.Cleanup(func() { transferHeartbeatInterval = oldInterval })
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	ctx, _ := Stage(WithRun(context.Background()), "download_blocks")
 	p := NewProgress(ctx, 10)
 	p.Completed()
-	ticker := time.NewTicker(20 * time.Millisecond)
+	ticker := time.NewTicker(5 * time.Millisecond)
 	defer ticker.Stop()
-	deadline := time.After(7 * time.Second)
+	deadline := time.After(2 * time.Second)
 	found := false
 	for !found {
 		select {

@@ -236,9 +236,10 @@ func decodeJSON(b []byte) (map[string]any, error) {
 
 // google endpoints are variables so tests can point them at a local server.
 var (
-	googleAuthorizeURL = "https://accounts.google.com/o/oauth2/v2/auth"
-	googleTokenURL     = "https://oauth2.googleapis.com/token"
-	googleUserInfoURL  = "https://www.googleapis.com/oauth2/v2/userinfo?alt=json"
+	googleAuthorizeURL   = "https://accounts.google.com/o/oauth2/v2/auth"
+	googleTokenURL       = "https://oauth2.googleapis.com/token"
+	googleUserInfoURL    = "https://www.googleapis.com/oauth2/v2/userinfo?alt=json"
+	oauthShutdownTimeout = time.Second
 )
 
 // googleAccountEmail names an Antigravity login that carries no id_token.
@@ -387,7 +388,9 @@ func AntigravityLogin(ctx context.Context, open func(string), exchanging func())
 	defer func() {
 		// Browsers may leave speculative connections or partial requests open.
 		// Graceful shutdown alone can outlive the login's cancellation forever.
-		shutdownCtx, stop := context.WithTimeout(context.Background(), time.Second)
+		// oauthShutdownTimeout bounds waiting for speculative browser connections
+		// after cancellation; tests lower it.
+		shutdownCtx, stop := context.WithTimeout(context.Background(), oauthShutdownTimeout)
 		defer stop()
 		if srv.Shutdown(shutdownCtx) != nil {
 			syncdiag.Log(ctx, "oauth_callback_force_close")

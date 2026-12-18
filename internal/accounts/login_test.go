@@ -297,6 +297,9 @@ func TestAntigravityOAuthRepeatedCallbackCanCancel(t *testing.T) {
 }
 
 func TestAntigravityOAuthCancelWithBrowserPreconnect(t *testing.T) {
+	oldTimeout := oauthShutdownTimeout
+	oauthShutdownTimeout = 20 * time.Millisecond
+	t.Cleanup(func() { oauthShutdownTimeout = oldTimeout })
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

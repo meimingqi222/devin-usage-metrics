@@ -74,7 +74,7 @@ func TestStepCodeSidebarAndUsage(t *testing.T) {
 		Sessions: []model.Session{{Agent: model.StepCode, Key: "step-code/fixture", ID: "fixture", Title: "Step Code fixture", SelectedModel: "step-api/step-3.5-flash", DeviceID: a.localID, DeviceName: "Workstation", InputTokens: 100, OutputTokens: 20, CachedTokens: 30, AgentMessages: 1, CreatedAt: now.Unix(), LastActivityAt: now.Unix()}},
 		Turns:    []model.Turn{{Agent: model.StepCode, SessionKey: "step-code/fixture", Model: "step-api/step-3.5-flash", DeviceID: a.localID, CreatedAt: now.Unix(), InputTokens: 100, OutputTokens: 20, CacheReadTokens: 30}},
 	})
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("Step Code") || !tt.HasText("step-api/step-3.5-flash") || !tt.HasText("150") {
 		t.Fatalf("Step Code UI missing data: %q", tt.Texts())
 	}
@@ -86,7 +86,7 @@ func TestSidebarGroupingDoesNotDependOnSelection(t *testing.T) {
 	a.installed = map[model.Agent]bool{model.Codex: true}
 	a.counts = map[model.Agent]int{model.Claude: 1}
 	a.agent = model.Devin
-	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.sidebar(c) }, 240, 780)
+	tt := newTester(func(c *ui.Context) { a.theme(c); a.sidebar(c) }, 240, 780)
 	if tt.HasText("Devin") || !tt.HasText("Codex") || !tt.HasText("Claude Code") {
 		t.Fatal("selected uninstalled agent changed the primary agent list")
 	}

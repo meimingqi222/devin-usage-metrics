@@ -50,6 +50,11 @@ func db(t testing.TB, h, p string) *sqlite.DB {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Fixture databases live in t.TempDir(); skip per-statement fsyncs.
+	if _, e = db.Execute(context.Background(), "PRAGMA synchronous = OFF"); e != nil {
+		db.Close()
+		t.Fatal(e)
+	}
 	t.Cleanup(func() { db.Close() })
 	return db
 }

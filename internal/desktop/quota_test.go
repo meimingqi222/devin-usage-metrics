@@ -30,8 +30,7 @@ func quotaFixture(t *testing.T) *App {
 
 func TestQuotaCardsFormAUniformGrid(t *testing.T) {
 	a := quotaFixture(t)
-	tt := ui.NewTester(a.View, 1240, 1000)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 1000)
 	capture(t, tt, "go-quota-cards")
 	rect := func(label string) ui.Rect {
 		t.Helper()
@@ -91,8 +90,7 @@ func TestQuotaCardsFormAUniformGrid(t *testing.T) {
 // before spending one, and a blocked grant shows why instead.
 func TestClaudeResetGrantNeedsConfirmation(t *testing.T) {
 	a := quotaFixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	// The expiry shows its hour and minute, since a grant lapses at an instant.
 	expires := time.Unix(a.accounts[0].result.Reset.EndsAt, 0).Format("01-02 15:04")
 	if !tt.HasText("Reset grants: 2 of 3 left") || !tt.HasText("Expires "+expires) {
@@ -128,7 +126,7 @@ func TestClaudeResetGrantNeedsConfirmation(t *testing.T) {
 func TestKeychainBannerOnlyWhereLikely(t *testing.T) {
 	a := quotaFixture(t)
 	a.quotaUI.keychainLikely = false
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if tt.HasText("Allow Keychain access") {
 		t.Fatal("banner shown without any Keychain login")
 	}
@@ -156,7 +154,7 @@ func TestQuotaRefreshShowsProgress(t *testing.T) {
 	a.lang = "zh"
 	a.busy["quota"] = true
 	defer delete(a.busy, "quota") // fake-pending only for this render; the fixture cleanup's waitIdle would otherwise spin out its full deadline
-	tt := ui.NewTester(a.View, 1240, 1000)
+	tt := newTester(a.View, 1240, 1000)
 	tt.Frame()
 	for _, text := range []string{"正在刷新…", "查询中…"} {
 		if !tt.HasText(text) {

@@ -25,6 +25,7 @@ func fixture(t *testing.T) string {
 	for k, v := range map[string]string{
 		"HOME": h, "USERPROFILE": h,
 		"APPDATA":           filepath.Join(h, "appdata"),
+		"LOCALAPPDATA":      filepath.Join(h, "localappdata"),
 		"XDG_CONFIG_HOME":   filepath.Join(h, "config"),
 		"XDG_CACHE_HOME":    filepath.Join(h, "cache"),
 		"USER":              "tester",
@@ -518,6 +519,9 @@ func writeAntigravityStateFixture(t *testing.T, access, refresh, email string) s
 		t.Fatal(err)
 	}
 	defer db.Close()
+	if _, err = db.Execute(ctx, "PRAGMA synchronous = OFF"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = db.Execute(ctx, "CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value TEXT)"); err != nil {
 		t.Fatal(err)
 	}

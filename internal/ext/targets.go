@@ -111,6 +111,28 @@ func workbuddyRoots() []string {
 	return out
 }
 
+var matrixCaps = []struct {
+	agent model.Agent
+	cap   Capability
+}{
+	{model.Claude, CapMCPSkills},
+	{model.Codex, CapMCPSkills},
+	{model.Antigravity, CapMCPSkills},
+	{model.OpenCode, CapMCPSkills},
+	{model.WorkBuddy, CapMCPSkills},
+	{model.Pi, CapSkills},
+	{model.Omp, CapSkills},
+}
+
+func capabilityFor(agent model.Agent) Capability {
+	for _, entry := range matrixCaps {
+		if entry.agent == agent {
+			return entry.cap
+		}
+	}
+	return CapNone
+}
+
 func matrixTargets() []target {
 	codex := codexHome()
 	open := opencodeConfigDir()
@@ -154,13 +176,11 @@ func targetFor(agent model.Agent) (target, bool) {
 }
 
 func MCPSupported(agent model.Agent) bool {
-	t, ok := targetFor(agent)
-	return ok && t.cap == CapMCPSkills
+	return capabilityFor(agent) == CapMCPSkills
 }
 
 func SkillSupported(agent model.Agent) bool {
-	t, ok := targetFor(agent)
-	return ok && t.cap != CapNone
+	return capabilityFor(agent) != CapNone
 }
 
 func extraMCPFiles(t target) []string {
@@ -292,9 +312,9 @@ func ConfiguredAgents() map[model.Agent]bool {
 }
 
 func MatrixAgents() []model.Agent {
-	var out []model.Agent
-	for _, t := range matrixTargets() {
-		out = append(out, t.agent)
+	out := make([]model.Agent, 0, len(matrixCaps))
+	for _, entry := range matrixCaps {
+		out = append(out, entry.agent)
 	}
 	return out
 }

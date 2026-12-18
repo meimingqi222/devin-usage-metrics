@@ -8,7 +8,6 @@ import (
 	"os"
 	"testing"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/accounts"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncdiag"
@@ -83,7 +82,7 @@ func TestAccountDiagnosticsExplainUnboundDuplicateWithoutSecrets(t *testing.T) {
 		}
 	}
 	a.openAccounts()
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("Diagnostic log") {
 		t.Fatal("account manager lacks diagnostics entry")
 	}

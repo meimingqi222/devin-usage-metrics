@@ -4,7 +4,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 	"github.com/meimingqi222/devin-usage-metrics/internal/quota"
 )
@@ -18,8 +17,7 @@ func TestTrayContentsAndActions(t *testing.T) {
 	opened, closed := false, false
 	a.trayUI.openDashboard = func() { opened = true }
 	a.trayUI.closePopup = func() { closed = true }
-	tt := ui.NewTester(a.trayView, trayWidth, 520)
-	tt.SetScale(2)
+	tt := newTester(a.trayView, trayWidth, 520)
 	for _, text := range []string{"Subscription Quotas", "Cost & Usage", "Today", "Yesterday", "30 Days", "Claude Code", "fixture@example.com", "MAX", "5-hour window", "15% left", "resets 1h0m", "Open Dashboard →"} {
 		if !tt.HasText(text) {
 			t.Fatalf("missing %q: %q", text, tt.Texts())
@@ -62,7 +60,7 @@ func TestTrayContentsAndActions(t *testing.T) {
 			{Label: "Gemini Models – 5h", UsedPercent: 85},
 		}}},
 	}
-	zh := ui.NewTester(a.trayView, trayWidth, 520)
+	zh := newTester(a.trayView, trayWidth, 520)
 	zh.SetScale(2)
 	for _, label := range []string{"Gemini Models · 周配额", "剩余 35%", "剩余 15%", "(免费)"} {
 		if !zh.HasText(label) {
@@ -88,8 +86,7 @@ func TestTrayOverviewIndependentOfDashboardAndRemote(t *testing.T) {
 	now := time.Now().Unix()
 	price := 2.0
 	a.storeLoaded(model.Codex, model.Data{Turns: []model.Turn{{Agent: model.Codex, CreatedAt: now, DeviceID: a.localID, RecordedCost: &price}}})
-	tt := ui.NewTester(a.trayView, trayWidth, 520)
-	tt.SetScale(2)
+	tt := newTester(a.trayView, trayWidth, 520)
 	if !tt.HasText("Claude Code") || !tt.HasText("Codex") || tt.HasText("Devin") {
 		t.Fatalf("overview followed dashboard filter: %q", tt.Texts())
 	}
@@ -124,7 +121,7 @@ func TestTrayRefreshShowsProgress(t *testing.T) {
 	a.accounts = []accountResult{
 		{account: quota.Account{Key: "claude", Provider: "claude", Label: "me@example.com"}, result: quota.Result{Plan: "Pro", Windows: []quota.Window{{Label: "5h", UsedPercent: 40}}}},
 	}
-	tt := ui.NewTester(a.trayView, trayWidth, 520)
+	tt := newTester(a.trayView, trayWidth, 520)
 	tt.Frame()
 	for _, text := range []string{"正在更新…", "正在查询订阅配额"} {
 		if !tt.HasText(text) {
@@ -139,8 +136,7 @@ func TestTrayRefreshShowsProgress(t *testing.T) {
 func TestTrayClaudeResetConfirmsInTray(t *testing.T) {
 	a := fixture(t)
 	a.accounts = []accountResult{{account: quota.Account{Key: "claude", Provider: "claude", Label: "me@example.com"}, result: quota.Result{Plan: "Pro", Windows: []quota.Window{{Label: "5h", UsedPercent: 100, ResetsAt: time.Now().Add(time.Hour).Unix()}}, Reset: &quota.ClaudeReset{Left: 2, Total: 3, GrantID: "g", Clears: []string{"five_hour"}}}}}
-	tt := ui.NewTester(a.trayView, trayWidth, 520)
-	tt.SetScale(2)
+	tt := newTester(a.trayView, trayWidth, 520)
 	if !tt.HasText("Reset grants: 2 of 3 left") {
 		t.Fatalf("tray lacks the grant summary: %q", tt.Texts())
 	}

@@ -209,12 +209,16 @@ type Progress struct {
 	started   time.Time
 }
 
+// transferHeartbeatInterval controls how often Progress logs a heartbeat; tests lower it.
+var transferHeartbeatInterval = 5 * time.Second
+
 func NewProgress(ctx context.Context, total int) *Progress {
 	p := &Progress{done: make(chan struct{}), stopped: make(chan struct{}), ctx: ctx, total: total, started: time.Now()}
 	Log(ctx, "transfer_start", "total", total, "workers", min(total, 4))
+	interval := transferHeartbeatInterval
 	go func() {
 		defer close(p.stopped)
-		ticker := time.NewTicker(5 * time.Second)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {

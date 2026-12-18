@@ -30,8 +30,7 @@ func TestSessionDetailMetricsAndConversation(t *testing.T) {
 		s.AgentMessages++
 	}
 	a.storeLoaded(model.Devin, model.Data{Sessions: []model.Session{s}, Turns: turns})
-	tt := ui.NewTester(a.View, 1240, 860)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 860)
 	click(t, tt, "会话")
 	click(t, tt, s.Title)
 	click(t, tt, "展开")
@@ -144,35 +143,28 @@ func TestSessionDetailMetricsAndConversation(t *testing.T) {
 	if !tt.HasText("20 / 20") || st.round != 0 {
 		t.Fatalf("rail marks round %d after scrolling to the top: %v", st.round+1, tt.Texts())
 	}
-	for range 5 {
-		tt.Key(0, ui.KeyBackspace)
-	}
 	// A reply the search hits shows its text, so the hit is marked in it.
-	tt.Type("GB")
+	// Swap the query directly instead of looping KeyBackspace/Type, each of
+	// which triggers full software rasterization frames under -race.
+	st.query = "GB"
 	tt.Frame()
 	if !tt.HasText(reply) {
 		t.Fatalf("searched reply should show its text: %v", tt.Texts())
 	}
-	tt.Key(0, ui.KeyBackspace)
-	tt.Key(0, ui.KeyBackspace)
-	tt.Type("检查完成")
+	st.query = "检查完成"
+	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
 	if !tt.HasText("1 / 1") || !tt.HasText(cmd) || !tt.HasText("workdir") || !tt.HasText("输出") {
 		t.Fatalf("search should open the formatted tool arguments: %v", tt.Texts())
 	}
 	capture(t, tt, "session-tool-args-search")
-	for range 4 {
-		tt.Key(0, ui.KeyBackspace)
-	}
-	tt.Type("3000.13.4")
+	st.query = "3000.13.4"
 	tt.Frame()
 	if !tt.HasText("1 / 1") || !tt.HasText("3000.13.4\n1.3G") {
 		t.Fatalf("a match in folded steps should open them: %v", tt.Texts())
 	}
-	for range 9 {
-		tt.Key(0, ui.KeyBackspace)
-	}
+	st.query = ""
 	tt.Frame()
 	if tt.HasText("1.3G  3000.13.4") {
 		t.Fatal("steps stayed open after the search was cleared")
@@ -201,7 +193,7 @@ func TestSessionDetailFloorSpeedWithoutTTFT(t *testing.T) {
 		{Agent: model.Claude, SessionKey: s.Key, DeviceID: a.localID, Model: "claude-sonnet-4", CreatedAt: now.Unix(), InputTokens: 1000, OutputTokens: 200, TotalTimeMs: 4000},
 	}
 	a.storeLoaded(model.Claude, model.Data{Sessions: []model.Session{s}, Turns: turns})
-	tt := ui.NewTester(a.View, 1240, 860)
+	tt := newTester(a.View, 1240, 860)
 	click(t, tt, "会话")
 	click(t, tt, s.Title)
 	click(t, tt, "展开")

@@ -81,19 +81,28 @@ jobs:
 
   # The race detector multiplies CPU-bound suites (desktop UI rendering,
   # account-backup PBKDF2) several-fold, so running it on every OS tripled
-  # the slowest leg for the same coverage. It runs once, on Ubuntu, in
-  # parallel with the desktop matrix above.
+  # the slowest leg for the same coverage. Run it once on Ubuntu, sharded so
+  # internal/desktop does not contend for CPU with the rest of the suite.
   race:
-    name: Race tests
+    name: Race tests (${{ matrix.shard }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [desktop, core]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
-      - run: go test -race ./...
+      - name: Run race tests (desktop)
+        if: matrix.shard == 'desktop'
+        run: go test -race ./internal/desktop
+      - name: Run race tests (core)
+        if: matrix.shard == 'core'
+        run: go test -race $(go list ./... | grep -v '/internal/desktop$')
 
   privacy:
     name: Privacy gate

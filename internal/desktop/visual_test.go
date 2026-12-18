@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/egoist/mygo/ui"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncclient"
 )
@@ -68,8 +67,7 @@ func denseFixture(t *testing.T) *App {
 
 func TestOriginalDenseVisualStates(t *testing.T) {
 	a := denseFixture(t)
-	tt := ui.NewTester(a.View, 1240, 780)
-	tt.SetScale(2)
+	tt := newTester(a.View, 1240, 780)
 	if !tt.HasText("隐藏无活动日期") || !tt.HasText("上次同步") || !tt.HasText("53 分钟前") {
 		t.Fatal("missing original toolbar/footer controls")
 	}
@@ -120,7 +118,7 @@ func TestAdaptiveSessionModelDisplay(t *testing.T) {
 				{Agent: agent, DeviceID: a.localID, Key: "routed", ID: "routed", Title: "Routed session", SelectedModel: selected, RealModel: &upstream, LastActivityAt: now},
 				{Agent: agent, DeviceID: a.localID, Key: "legacy", ID: "legacy", Title: "Legacy adaptive session", SelectedModel: selected, LastActivityAt: now},
 			}})
-			tt := ui.NewTester(a.View, 1240, 780)
+			tt := newTester(a.View, 1240, 780)
 			click(t, tt, "Sessions")
 			if !tt.HasText("adaptive → gpt-6-1-sol-low") || !tt.HasText("adaptive") || tt.HasText("adaptive → adaptive") {
 				t.Fatalf("adaptive models are not displayed consistently: %v", tt.Texts())
@@ -141,7 +139,7 @@ func TestDeviceNamesFitDeviceScope(t *testing.T) {
 	a.lang = "en"
 	a.device = "laptop"
 	a.remote = model.Data{Sessions: []model.Session{{DeviceID: "laptop", DeviceName: "LAPTOP-9MA1G6D-WITH-A-VERY-LONG-HOSTNAME.example.internal"}}}
-	tt := ui.NewTester(a.View, 1240, 780)
+	tt := newTester(a.View, 1240, 780)
 	pill, ok := tt.Find("Device scope")
 	if !ok || pill.W > 260 {
 		t.Fatalf("device pill grew with the hostname: %+v", pill)

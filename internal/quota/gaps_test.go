@@ -71,6 +71,10 @@ func TestAntigravityStateReadOnly(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	if _, e = db.Execute(ctx, "PRAGMA synchronous = OFF"); e != nil {
+		db.Close()
+		t.Fatal(e)
+	}
 	if _, e = db.Execute(ctx, "CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value TEXT)"); e != nil {
 		t.Fatal(e)
 	}
@@ -174,6 +178,10 @@ func writeAntigravityStateFixture(t *testing.T, p, access, refresh string) {
 	ctx := context.Background()
 	db, e := sqlite.Open(ctx, p, sqlite.OpenOptions{})
 	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Execute(ctx, "PRAGMA synchronous = OFF"); e != nil {
+		db.Close()
 		t.Fatal(e)
 	}
 	if _, e = db.Execute(ctx, "CREATE TABLE ItemTable(key TEXT PRIMARY KEY,value TEXT)"); e != nil {
