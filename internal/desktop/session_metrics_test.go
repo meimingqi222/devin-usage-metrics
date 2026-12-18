@@ -35,7 +35,7 @@ func TestSessionDetailMetricsAndConversation(t *testing.T) {
 	click(t, tt, s.Title)
 	click(t, tt, "展开")
 	tt.Frame()
-	for _, want := range []string{"80.3%", "70 tok/s", "· 5/6 条有可用计时 · 不含等待首 token", "98.0%", "72 tok/s", "显示对话"} {
+	for _, want := range []string{"80.3%", "生成 TPS", "70 tok/s", "· 5/6 条有可用计时 · 不含等待首 token", "端到端 TPS", "66 tok/s", "· 6/6 条有可用计时 · 输出 ÷ 总响应耗时，含首字延迟", "98.0%", "72 tok/s", "显示对话"} {
 		if !tt.HasText(want) {
 			t.Fatalf("detail missing %q: %v", want, tt.Texts())
 		}
@@ -198,9 +198,30 @@ func TestSessionDetailFloorSpeedWithoutTTFT(t *testing.T) {
 	click(t, tt, s.Title)
 	click(t, tt, "展开")
 	tt.Frame()
-	for _, want := range []string{"≥ 100 tok/s", "· 1/2 条下限估算 · 含等待首 token"} {
+	for _, want := range []string{"≥ 100 tok/s", "· 1/2 条下限估算 · 含等待首 token", "端到端 TPS", "89 tok/s", "· 2/2 条有可用计时 · 输出 ÷ 总响应耗时，含首字延迟"} {
 		if !tt.HasText(want) {
 			t.Fatalf("floor speed detail missing %q: %v", want, tt.Texts())
 		}
 	}
+}
+
+func TestSessionTPSLabelsAndNumericDifferenceEnglish(t *testing.T) {
+	a := fixture(t)
+	a.agent = model.Claude
+	now := time.Now()
+	s := model.Session{Agent: model.Claude, Key: "claude-code/tps", ID: "tps", Source: "cli", Title: "TPS labels", WorkingDirectory: "/projects/demo", SelectedModel: "claude-sonnet-4", DeviceID: a.localID, OutputTokens: 120, AgentMessages: 1, CreatedAt: now.Add(-time.Minute).Unix(), LastActivityAt: now.Unix()}
+	turn := model.Turn{Agent: model.Claude, SessionKey: s.Key, DeviceID: a.localID, Model: "claude-sonnet-4", CreatedAt: now.Unix(), OutputTokens: 120, TTFTMs: 200, TotalTimeMs: 1200}
+	missingTiming := model.Turn{Agent: model.Claude, SessionKey: s.Key, DeviceID: a.localID, Model: "claude-sonnet-4", CreatedAt: now.Add(-time.Second).Unix(), OutputTokens: 50}
+	a.storeLoaded(model.Claude, model.Data{Sessions: []model.Session{s}, Turns: []model.Turn{turn, missingTiming}})
+	tt := newTester(a.View, 1000, 860)
+	click(t, tt, "Sessions")
+	click(t, tt, s.Title)
+	click(t, tt, "Expand")
+	tt.Frame()
+	for _, want := range []string{"Generation TPS", "120 tok/s", "End-to-end TPS", "100 tok/s", "1/2 requests timed · output / total response time, incl. first-token latency", "Gen TPS"} {
+		if !tt.HasText(want) {
+			t.Fatalf("English TPS detail missing %q: %v", want, tt.Texts())
+		}
+	}
+	capture(t, tt, "session-tps-en")
 }

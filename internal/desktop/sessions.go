@@ -119,7 +119,11 @@ type sessionUsage struct {
 	speedOut, speedMs float64
 	floorOut, floorMs float64
 	floorCount        int
-	results           [4]int
+	// inclusiveOut and inclusiveMs cover every request with output tokens and
+	// a positive total response time, independently of generation timing.
+	inclusiveOut, inclusiveMs float64
+	inclusiveCount            int
+	results                   [4]int
 	// turns are the session's indexes into allData().Turns.
 	turnIdx []int
 }
@@ -154,6 +158,11 @@ func (a *App) sessionUsage(s model.Session) sessionUsage {
 				usage.floorOut += turn.OutputTokens
 				usage.floorMs += fw
 				usage.floorCount++
+			}
+			if _, ok := analytics.EndToEndTPS(turn.OutputTokens, turn.TotalTimeMs); ok {
+				usage.inclusiveOut += turn.OutputTokens
+				usage.inclusiveMs += turn.TotalTimeMs
+				usage.inclusiveCount++
 			}
 			if turn.TTFTMs > 0 {
 				usage.ttft = append(usage.ttft, turn.TTFTMs)
@@ -478,7 +487,7 @@ func (a *App) sessionDetail(c *ui.Context, s model.Session) {
 		}
 		row := func(k string, v func()) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, k).Width(84).Shrink(0).FontSize(12).TextColor(c.Theme().TextMuted)
+				ui.Text(c, k).Width(104).Shrink(0).FontSize(12).TextColor(c.Theme().TextMuted)
 				v()
 			})
 		}
@@ -487,7 +496,8 @@ func (a *App) sessionDetail(c *ui.Context, s model.Session) {
 			text(v[0], v[1])
 		}
 		row(a.t("Cache hits", "缓存命中"), func() { a.sessionCacheHit(c, s) })
-		row(a.t("Output speed", "输出速度"), func() { a.sessionSpeed(c, u) })
+		row(a.t("Generation TPS", "生成 TPS"), func() { a.sessionSpeed(c, u) })
+		row(a.t("End-to-end TPS", "端到端 TPS"), func() { a.sessionEndToEndSpeed(c, u) })
 		text(a.t("Cost", "费用"), costText)
 		text(a.t("Activity", "活动"), activity)
 		a.sessionRequests(c, u)
