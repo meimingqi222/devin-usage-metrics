@@ -154,7 +154,7 @@ func (a *App) settingsView(c *ui.Context) {
 // automatic syncs, so it must never be left unanswered off screen.
 func (a *App) accountSyncConfirms(c *ui.Context) {
 	if a.accountSync.pendingOff {
-		text := a.t("Turn off account sync? This device stops sending account changes to your other devices, removes its encrypted snapshot from the server, and deletes the sync password remembered here. Saved accounts stay on this device.", "关闭账号同步？本设备将停止向其他设备同步账号更改，删除服务器上本机的加密快照，并删除本机记住的同步密码。已保存的账号不受影响。")
+		text := a.t("Turn off account sync? This device stops sending account changes to your other devices, removes its encrypted snapshot from the server, and unpairs — re-enabling asks another device to approve it again. Saved accounts stay on this device.", "关闭账号同步？本设备将停止向其他设备同步账号更改，删除服务器上本机的加密快照并解除配对，再次开启时需要其他设备重新确认。已保存的账号不受影响。")
 		if dangerConfirm(c, &a.accountSync.pendingOff, a.t("Turn off account sync", "关闭账号同步"), text, a.t("Cancel", "取消"), a.t("Turn off", "关闭同步")) == 1 {
 			if err := a.disableAccountSync(); err != nil {
 				a.message = err.Error()
@@ -162,7 +162,7 @@ func (a *App) accountSyncConfirms(c *ui.Context) {
 		}
 	}
 	if a.accountSync.pendingDropUnreadable {
-		text := a.t("Remove cloud copies this password cannot open? Devices still using the old password will re-upload after they enter the new one. Accounts already on this device stay.", "移除当前密码无法解开的云端快照？仍使用旧密码的设备在输入新密码后会重新上传。本机已保存的账号不受影响。")
+		text := a.t("Remove the cloud copies left over from before pairing? They are sealed with the retired sync password and cannot be opened again. Each device re-uploads the accounts it still has locally. Accounts already on this device stay.", "移除配对升级前遗留的云端快照？它们由已淘汰的同步密码加密，之后将无法再打开。各设备会重新上传本机仍保存的账号。本机已保存的账号不受影响。")
 		if dangerConfirm(c, &a.accountSync.pendingDropUnreadable, a.t("Remove unread snapshots", "移除无法解开的快照"), text, a.t("Cancel", "取消"), a.t("Remove", "移除")) == 1 {
 			a.dropUnreadableAccountSnapshots()
 		}

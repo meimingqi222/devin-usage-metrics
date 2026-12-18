@@ -28,6 +28,7 @@ type accountServerFixture struct {
 	capable         bool
 	noV2            bool
 	failV2          bool
+	noDevices       bool
 }
 
 func (s *accountServerFixture) serve(w http.ResponseWriter, r *http.Request) {
@@ -43,10 +44,13 @@ func (s *accountServerFixture) serve(w http.ResponseWriter, r *http.Request) {
 			http.NotFound(w, r)
 			return
 		}
-		if s.noV2 {
+		switch {
+		case s.noV2:
 			io.WriteString(w, `{"account_backups":1}`)
-		} else {
+		case s.noDevices:
 			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1}`)
+		default:
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1,"account_devices":1}`)
 		}
 	case r.URL.Path == "/v1/objects":
 		names := []string{}

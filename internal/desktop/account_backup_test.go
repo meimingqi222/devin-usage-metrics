@@ -89,7 +89,7 @@ func TestAccountSyncSettingsLockAndEndpointChange(t *testing.T) {
 	}
 	capture(t, tt, "go-account-sync-settings")
 	ctx, cancel := context.WithCancel(context.Background())
-	a.accountSync = accountSyncState{password: "fixture-backup-password", scope: "old-scope", cancel: cancel}
+	a.accountSync = accountSyncState{key: "fixture-master-key", scope: "old-scope", cancel: cancel}
 	if err := syncclient.SaveAccountSyncConfig(syncclient.AccountSyncConfig{Enabled: true, Scope: "old-scope"}); err != nil {
 		t.Fatal(err)
 	}
@@ -100,13 +100,7 @@ func TestAccountSyncSettingsLockAndEndpointChange(t *testing.T) {
 	if !a.saveSettings() {
 		t.Fatal("could not save new endpoint")
 	}
-	if ctx.Err() == nil || a.accountSync.password != "" || syncclient.ReadAccountSyncConfig().Enabled {
+	if ctx.Err() == nil || a.accountSync.key != "" || syncclient.ReadAccountSyncConfig().Enabled {
 		t.Fatal("endpoint change retained an unlocked account vault")
-	}
-	a.openAccountBackup("sync")
-	a.backupUI.password = "fixture-backup-password"
-	a.closeAccountBackup()
-	if a.backupUI.password != "" {
-		t.Fatal("cancel retained draft password")
 	}
 }

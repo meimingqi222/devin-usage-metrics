@@ -19,29 +19,38 @@ type accountBackupUI struct {
 	message                       string
 	preview                       *accounts.Backup
 	generation                    uint64
-	remember, showPassword        bool
+	showPassword                  bool
 	// enableSwitching backs the explicit checkbox that appears when account
 	// sync needs to turn account switching on; unchecked blocks "Start syncing".
 	enableSwitching bool
 }
 
+// accountSyncState tracks the pairing-based sync. There is no password any
+// more: every cycle re-acquires the master key by unwrapping it with this
+// device's private key, so restarts, rotations and revocations are all the
+// same code path.
 type accountSyncState struct {
-	password, scope, message, detail string
-	// prevPassword is the password this device used before a rotation; it
-	// still opens other devices' old-sealed snapshots while they catch up.
-	prevPassword                       string
-	failed                             bool
-	cancel                             context.CancelFunc
-	generation                         uint64
-	remember, restored, details, dirty bool
-	remembered                         bool
-	quotaPending, quotaForce           bool
-	authRequired                       bool
-	// pendingOff holds the switch-off confirmation; disabling happens only
-	// after the user accepts, because it also deletes the remembered password.
-	pendingOff bool
-	// pendingDropUnreadable / pendingDropForeign confirm pruning remote snapshots.
+	scope, message, detail   string
+	failed                   bool
+	cancel                   context.CancelFunc
+	generation               uint64
+	details, dirty           bool
+	quotaPending, quotaForce bool
+	authRequired             bool
+	// pairing means this device published its enrollment object but no
+	// approved device has wrapped the master key to it yet. The accounts
+	// page shows the pairing code the user compares on the other device.
+	pairing                                   bool
+	key                                       string // current master key, held only in memory
+	keyPriv                                   []byte // this device's private key, held only in memory
+	devices                                   []syncclient.AccountDevice
+	ownPub                                    []byte
+	pendingOff                                bool
 	pendingDropUnreadable, pendingDropForeign bool
+	pendingRevoke                             string // device id awaiting revoke confirmation
+	approvePub                                []byte // pending device's key the user is asked to compare
+	approveID, approveName                    string
+	migration                                 bool // legacy password-sealed snapshots detected
 	lastAt                                    time.Time
 	result                                    syncclient.AccountSyncResult
 }
@@ -50,7 +59,7 @@ func (a *App) openAccountBackup(mode string) {
 	if a.busy["account-backup"] {
 		return
 	}
-	a.backupUI = accountBackupUI{open: true, mode: mode, remember: true, enableSwitching: true, generation: a.backupUI.generation + 1}
+	a.backupUI = accountBackupUI{open: true, mode: mode, enableSwitching: true, generation: a.backupUI.generation + 1}
 }
 
 func (a *App) closeAccountBackup() {
@@ -77,8 +86,9 @@ func (a *App) disableAccountSync() error {
 	if err := syncclient.SaveAccountSyncConfig(syncclient.AccountSyncConfig{}); err != nil {
 		return err
 	}
-	a.forgetAccountPassword(scope)
+	a.forgetAccountPassword(scope) // cleans up passwords remembered before the pairing model
 	a.dropOwnAccountSnapshot()
+	a.dropOwnAccountDevice()
 	return nil
 }
 
@@ -100,17 +110,48 @@ func (a *App) dropOwnAccountSnapshot() {
 	})
 }
 
-func (a *App) dropUnreadableAccountSnapshots() {
-	if a.busy["account-prune"] || a.accountSync.password == "" {
+// dropOwnAccountDevice removes this device's enrollment object so it stops
+// occupying a pairing slot, then forgets the private key: re-enabling sync
+// pairs this device as new instead of resurrecting the old approval.
+func (a *App) dropOwnAccountDevice() {
+	priv := a.accountSync.keyPriv
+	if len(priv) == 0 {
+		// The in-memory key is gone (fresh process): load the persisted one
+		// BEFORE forgetting it — generating a replacement here would delete
+		// nothing, since the enrollment object is keyed by the original key.
+		if loaded, err := syncclient.AccountDeviceKey(); err == nil {
+			priv = loaded
+		}
+	}
+	syncclient.ForgetAccountDeviceKey()
+	if len(priv) == 0 {
 		return
 	}
-	password, prev, generation := a.accountSync.password, a.accountSync.prevPassword, a.accountSync.generation
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.work("account-drop-device", func() func() {
+		err := syncclient.DeleteOwnAccountDevice(ctx, priv)
+		return func() {
+			if err != nil && !errors.Is(err, syncclient.ErrNotSignedIn) && !errors.Is(err, context.Canceled) {
+				a.accountSync.detail = err.Error()
+			}
+		}
+	})
+}
+
+func (a *App) dropUnreadableAccountSnapshots() {
+	if a.busy["account-prune"] || a.accountSync.key == "" {
+		return
+	}
+	key, generation := a.accountSync.key, a.accountSync.generation
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	a.work("account-prune", func() func() {
-		dropped, err := syncclient.DropUnreadableAccountSnapshots(ctx, password, prev)
+		dropped, err := syncclient.DropUnreadableAccountSnapshots(ctx, key, "")
 		return func() {
 			if generation != a.accountSync.generation {
 				return
@@ -120,6 +161,7 @@ func (a *App) dropUnreadableAccountSnapshots() {
 				return
 			}
 			a.accountSync.result.Unreadable = 0
+			a.accountSync.migration = false
 			if dropped > 0 {
 				a.accountSync.message = fmt.Sprintf(a.t("Removed %d unread snapshot(s).", "已移除 %d 个无法解开的快照。"), dropped)
 				a.accountSync.failed = false
@@ -157,6 +199,10 @@ func (a *App) dropForeignAccountSnapshots() {
 	})
 }
 
+// forgetAccountPassword deletes the legacy remembered sync password. Sync no
+// longer uses passwords, but installs from before the pairing model may still
+// hold one in the system credential store; dropping it on disable keeps the
+// store clean.
 func (a *App) forgetAccountPassword(scope string) {
 	store := a.accountPasswords
 	if store == nil || scope == "" {
@@ -165,39 +211,8 @@ func (a *App) forgetAccountPassword(scope string) {
 	go func() {
 		a.accountPasswordMu.Lock()
 		defer a.accountPasswordMu.Unlock()
-		cfg := syncclient.ReadAccountSyncConfig()
-		if cfg.Enabled && cfg.Remember && cfg.Scope == scope {
-			return
-		}
 		_ = store.Delete(scope)
 	}()
-}
-
-func (a *App) restoreAccountSync(scope string) {
-	store := a.accountPasswords
-	if store == nil || a.accountSync.restored || a.busy["account-restore"] {
-		return
-	}
-	a.accountSync.restored = true
-	generation := a.accountSync.generation
-	a.work("account-restore", func() func() {
-		a.accountPasswordMu.Lock()
-		password, err := store.Get(scope)
-		a.accountPasswordMu.Unlock()
-		return func() {
-			cfg := syncclient.ReadAccountSyncConfig()
-			current, currentErr := syncclient.AccountSyncScope()
-			if generation != a.accountSync.generation || !cfg.Enabled || !cfg.Remember || cfg.Scope != scope || currentErr != nil || current != scope {
-				return
-			}
-			if err != nil || accounts.CheckBackupPassword(password) != nil {
-				return
-			}
-			a.accountSync.password, a.accountSync.scope, a.accountSync.remember = password, scope, true
-			a.accountSync.remembered = true
-			a.syncAccounts()
-		}
-	})
 }
 
 func (a *App) accountChanged() {
@@ -237,41 +252,61 @@ func (a *App) syncAccounts() {
 	}
 	if consent.Scope != scope {
 		a.lockAccountSync()
-		a.accountSync.message = a.t("The sync account changed. Enter its sync password to continue.", "同步账号已更改，请输入对应的同步密码。")
+		a.accountSync.failed = false
+		a.accountSync.message = a.t("The sync account changed. Turn sync off and on again to pair this device with the new account.", "同步账号已更改，请关闭并重新开启同步，与新账号重新配对。")
 		return
 	}
-	if a.accountSync.password == "" {
-		if consent.Remember {
-			a.restoreAccountSync(scope)
-		}
-		return
-	}
-	if a.accountSync.scope != scope {
-		a.lockAccountSync()
-		return
-	}
-	password, prev, generation := a.accountSync.password, a.accountSync.prevPassword, a.accountSync.generation
-	remember, store := a.accountSync.remember && !a.accountSync.remembered, a.accountPasswords
+	generation := a.accountSync.generation
+	priv := a.accountSync.keyPriv
 	ctx, cancel := context.WithTimeout(a.ctx, syncDeadline)
 	a.accountSync.cancel = cancel
 	a.accountSync.message, a.accountSync.detail, a.accountSync.failed = "", "", false
 	a.accountSync.dirty = false
 	a.work("account-sync", func() func() {
 		defer cancel()
-		result, err := syncclient.SyncAccounts(ctx, a.accountStore, password, scope, prev)
-		var rememberErr error
-		rememberConfigured := false
-		if store != nil && ctx.Err() == nil {
-			a.accountPasswordMu.Lock()
-			cfg := syncclient.ReadAccountSyncConfig()
-			rememberConfigured = cfg.Remember
-			if err == nil && remember && cfg.Enabled && cfg.Remember && cfg.Scope == scope {
-				rememberErr = store.Set(scope, password)
+		// Acquire the device key and resolve the master key in the worker:
+		// the unwrap is network-bound, and no password is ever involved.
+		if len(priv) == 0 {
+			var keyErr error
+			priv, keyErr = syncclient.AccountDeviceKey()
+			if keyErr != nil {
+				return func() {
+					if generation != a.accountSync.generation {
+						return
+					}
+					a.accountSync.cancel = nil
+					a.accountSync.failed = true
+					a.accountSync.message = a.accountBackupError(keyErr)
+					a.accountSync.detail = keyErr.Error()
+				}
 			}
-			if errors.Is(err, accounts.ErrBackupPassword) {
-				_ = store.Delete(scope)
+		}
+		acquired, err := syncclient.AcquireAccountKey(ctx, priv)
+		if err == nil && acquired.Pairing {
+			// Waiting for approval on another device: not an error, and there
+			// is nothing to merge until the master key arrives.
+			return func() {
+				if generation != a.accountSync.generation {
+					return
+				}
+				a.accountSync.cancel = nil
+				a.accountSync.keyPriv, a.accountSync.ownPub = priv, ownPublicKey(priv)
+				a.accountSync.pairing = true
+				a.accountSync.key = ""
+				a.accountSync.devices = acquired.Devices
+				if a.accountSync.dirty {
+					a.syncAccounts()
+				}
 			}
-			a.accountPasswordMu.Unlock()
+		}
+		key := ""
+		devices := acquired.Devices
+		if err == nil {
+			key = acquired.Key
+		}
+		var result syncclient.AccountSyncResult
+		if err == nil {
+			result, err = syncclient.SyncAccounts(ctx, a.accountStore, key, scope, "")
 		}
 		return func() {
 			if generation != a.accountSync.generation {
@@ -279,31 +314,23 @@ func (a *App) syncAccounts() {
 			}
 			a.accountSync.cancel = nil
 			a.accountSync.failed = err != nil
+			a.accountSync.keyPriv, a.accountSync.ownPub = priv, ownPublicKey(priv)
+			a.accountSync.pairing = false
 			if err != nil {
 				a.accountSync.authRequired = errors.Is(err, syncclient.ErrNotSignedIn)
-				if errors.Is(err, accounts.ErrBackupPassword) {
-					a.accountSync.password, a.accountSync.prevPassword = "", ""
-					if rememberConfigured {
-						// The wrong password silently deleting the remembered
-						// secret reads as a bug unless it is said out loud.
-						a.accountSync.message = a.accountBackupError(err) + " " + a.t("The password remembered on this device was removed.", "已清除本机记住的密码。")
-					}
-				}
 				if a.accountSync.message == "" {
 					a.accountSync.message = a.accountBackupError(err)
 				}
 				a.accountSync.detail = a.accountBackupErrorDetail(err)
 			} else {
+				a.accountSync.key = key
+				a.accountSync.devices = devices
 				a.accountSync.lastAt, a.accountSync.result = time.Now(), result
 				a.accountSync.detail = ""
-				// This device is done with any rotation it was part of.
-				a.accountSync.prevPassword = ""
-				if remember && store != nil && rememberErr == nil {
-					a.accountSync.remembered = true
-				}
-				if rememberErr != nil {
-					a.accountSync.message = a.t("Synced. Could not save the password on this device.", "已同步，但系统未能记住密码，下次启动时需再次输入。")
-				}
+				// Snapshots this master key cannot open while other devices
+				// are enrolled almost always predate pairing: they are sealed
+				// with the retired user password. Offer the one-time import.
+				a.accountSync.migration = result.Unreadable > 0
 				a.profiles = a.accountStore.List()
 				if result.Added > 0 || result.Updated > 0 || result.Removed > 0 {
 					a.updateQuotaRoster()
@@ -317,6 +344,113 @@ func (a *App) syncAccounts() {
 			} else if a.accountSync.dirty && err == nil {
 				a.syncAccounts()
 			}
+		}
+	})
+}
+
+func ownPublicKey(priv []byte) []byte {
+	pub, err := syncclient.AccountPublicKey(priv)
+	if err != nil {
+		return nil
+	}
+	return pub
+}
+
+// migrateLegacyPassword runs one sync where the typed legacy password still
+// opens the pre-pairing snapshots. The merge reseals everything under the
+// master key and the password is discarded — it is never stored.
+func (a *App) migrateLegacyPassword(password string) {
+	if a.busy["account-sync"] || a.accountSync.key == "" {
+		return
+	}
+	scope := syncclient.ReadAccountSyncConfig().Scope
+	key, generation := a.accountSync.key, a.accountSync.generation
+	ctx, cancel := context.WithTimeout(a.ctx, syncDeadline)
+	a.accountSync.cancel = cancel
+	a.accountSync.message, a.accountSync.detail = "", ""
+	a.work("account-sync", func() func() {
+		defer cancel()
+		result, err := syncclient.SyncAccounts(ctx, a.accountStore, key, scope, password)
+		defer clear([]byte(password))
+		return func() {
+			if generation != a.accountSync.generation {
+				return
+			}
+			a.accountSync.cancel = nil
+			a.accountSync.failed = err != nil
+			if err != nil {
+				a.accountSync.message = a.accountBackupError(err)
+				a.accountSync.detail = a.accountBackupErrorDetail(err)
+			} else {
+				a.accountSync.lastAt, a.accountSync.result = time.Now(), result
+				a.accountSync.migration = result.Unreadable > 0
+				if !a.accountSync.migration {
+					a.accountSync.message = a.t("Old snapshots merged; the legacy password is no longer needed anywhere.", "旧快照已并入，以后不再需要旧密码。")
+				}
+				a.profiles = a.accountStore.List()
+				a.updateQuotaRoster()
+			}
+		}
+	})
+}
+
+// approvePendingDevice wraps the master key to the pending device whose
+// pairing code the user just compared. expectedPub pins the exact key shown
+// on screen: if the enrollment object changed since, approval fails closed.
+func (a *App) approvePendingDevice() {
+	if a.busy["account-approve"] || a.accountSync.key == "" || len(a.accountSync.approvePub) == 0 {
+		return
+	}
+	key, id, expected := a.accountSync.key, a.accountSync.approveID, a.accountSync.approvePub
+	generation := a.accountSync.generation
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.accountSync.approveID, a.accountSync.approvePub = "", nil
+	a.work("account-approve", func() func() {
+		err := syncclient.ApproveAccountDevice(ctx, key, id, expected)
+		return func() {
+			if generation != a.accountSync.generation {
+				return
+			}
+			if err != nil {
+				a.accountSync.message, a.accountSync.detail, a.accountSync.failed = a.accountBackupError(err), a.accountBackupErrorDetail(err), true
+				return
+			}
+			a.accountSync.message = a.t("Device approved. It picks up synced accounts on its next sync.", "已确认新设备，它下次同步时会获取账号。")
+			a.accountSync.failed = false
+			a.syncAccounts()
+		}
+	})
+}
+
+// revokeAccountDevice removes one enrolled device and rotates the master key.
+// The new key is resealed to the remaining devices by the server-side copies;
+// this device reseals its snapshot on the sync that follows.
+func (a *App) revokeAccountDevice(id string) {
+	if a.busy["account-revoke"] || a.accountSync.key == "" {
+		return
+	}
+	key, generation := a.accountSync.key, a.accountSync.generation
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.work("account-revoke", func() func() {
+		next, err := syncclient.RevokeAccountDevice(ctx, key, id)
+		return func() {
+			if generation != a.accountSync.generation {
+				return
+			}
+			if err != nil {
+				a.accountSync.message, a.accountSync.detail, a.accountSync.failed = a.accountBackupError(err), a.accountBackupErrorDetail(err), true
+				return
+			}
+			a.accountSync.key = next
+			a.accountSync.message = a.t("Device removed and keys rotated.", "设备已移除，密钥已轮换。")
+			a.accountSync.failed = false
+			a.syncAccounts()
 		}
 	})
 }
@@ -373,6 +507,10 @@ func (a *App) accountBackupError(err error) string {
 		return a.t("Your GitHub sync sign-in has expired. Sign in to GitHub again in Settings to continue.", "GitHub 同步登录已失效，请前往设置重新登录 GitHub。")
 	case errors.Is(err, syncclient.ErrSyncReenabled), errors.Is(err, syncclient.ErrSyncAborted):
 		return a.t("Account sync stopped because it was turned off or its account changed.", "同步已停止：账号同步被关闭或账号发生变更。")
+	case errors.Is(err, syncclient.ErrAccountDeviceChanged):
+		return a.t("The device enrollment changed while you reviewed it. Check the new pairing code before approving.", "设备配对信息在你核对时发生了变化，请重新核对配对码后再确认。")
+	case errors.Is(err, syncclient.ErrInvalidAccountDevice):
+		return a.t("A device enrollment on the server is corrupted. Remove it and pair again.", "服务器上的设备配对信息已损坏，请移除后重新配对。")
 	case errors.Is(err, syncclient.ErrServerTooOld):
 		return a.t("Update your sync server to use encrypted account sync.", "请先升级同步服务器，再使用加密账号同步。")
 	case errors.Is(err, syncclient.ErrTooManyDevices):
@@ -454,7 +592,8 @@ func fullSyncTime(t time.Time) string {
 type accountSyncStatus struct {
 	enabled                       bool
 	syncing, restoring, preparing bool
-	locked                        bool // enabled but running without the password
+	pairing                       bool // enabled, waiting for another device to approve this one
+	migration                     bool // legacy password-sealed snapshots still unread
 	failed                        bool
 	message, detail               string // failure or notice text overriding the default status
 	lastAt                        time.Time
@@ -464,17 +603,16 @@ type accountSyncStatus struct {
 func (a *App) accountSyncStatus() accountSyncStatus {
 	cfg := syncclient.ReadAccountSyncConfig()
 	s := accountSyncStatus{
-		enabled: cfg.Enabled,
-		locked:  cfg.Enabled && a.accountSync.password == "" && !a.accountSync.authRequired,
-		lastAt:  a.accountSync.lastAt,
-		result:  a.accountSync.result,
+		enabled:   cfg.Enabled,
+		pairing:   cfg.Enabled && a.accountSync.pairing,
+		migration: cfg.Enabled && a.accountSync.migration,
+		lastAt:    a.accountSync.lastAt,
+		result:    a.accountSync.result,
 	}
 	switch {
 	case !cfg.Enabled:
 	case a.busy["account-sync"]:
 		s.syncing = true
-	case a.busy["account-restore"]:
-		s.restoring = true
 	case a.accountSync.dirty && a.busy["quota"]:
 		s.preparing = true
 	}
@@ -530,34 +668,21 @@ func (a *App) runAccountBackup() {
 				return
 			}
 		}
-		if err := accounts.CheckBackupPassword(draft.password); err != nil {
-			a.backupUI.message = a.accountBackupError(err)
-			return
-		}
 		scope, err := syncclient.AccountSyncScope()
 		if err == nil {
-			err = syncclient.SaveAccountSyncConfig(syncclient.AccountSyncConfig{Enabled: true, Scope: scope, Remember: draft.remember})
+			err = syncclient.SaveAccountSyncConfig(syncclient.AccountSyncConfig{Enabled: true, Scope: scope})
 		}
 		if err != nil {
 			a.accountSync.authRequired = errors.Is(err, syncclient.ErrNotSignedIn)
 			a.backupUI.message = a.accountBackupError(err)
 			return
 		}
-		prev := ""
-		if a.accountSync.password != "" && a.accountSync.scope == scope {
-			// A password change: the previous one still opens the other
-			// devices' snapshots while they wait for the new password.
-			prev = a.accountSync.password
-		}
 		a.lockAccountSync()
-		a.accountSync.password, a.accountSync.scope = draft.password, scope
-		a.accountSync.prevPassword = prev
-		a.accountSync.remember, a.accountSync.restored = draft.remember, true
-		a.accountSync.remembered = false
-		if !draft.remember {
-			a.forgetAccountPassword(scope)
-		}
+		a.accountSync.scope = scope
 		a.closeAccountBackup()
+		// The first sync acquires the master key: it self-enrolls as the
+		// first device, joins as pending when other devices exist, or
+		// re-unwraps the key this device already holds.
 		a.syncAccounts()
 		return
 	}
@@ -631,15 +756,13 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 			status = a.t("Preparing account sync…", "正在准备同步账号…")
 		case st.failed:
 			status = st.message
+		case st.pairing:
+			status = a.t("This device is waiting for approval. Open the accounts page on one of your other devices and confirm it.", "本设备正在等待确认：在其他任一已同步设备上打开账号页批准它。")
 		case st.message != "":
 			status = st.message
-		case st.locked:
-			status = a.t("Enter your sync password to continue.", "输入同步密码后即可继续。")
 		case st.enabled && !st.lastAt.IsZero():
 			status = fmt.Sprintf(a.t("%d accounts synced · %d devices · %s", "已同步 %d 个账号 · 来自 %d 台设备 · %s"), st.result.Total, st.result.Devices, a.relativeSyncTime(st.lastAt))
 			if n := len(st.result.Skipped); n > 0 {
-				// A record left out is not a failed sync: the rest synced,
-				// and its row below says which account and what to do.
 				status += fmt.Sprintf(a.t(" · %d account(s) not synced", " · %d 个账号未同步"), n)
 			}
 			if st.result.V2Unsupported {
@@ -649,6 +772,8 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 		color := c.Theme().TextMuted
 		if st.failed {
 			color = quotaRose
+		} else if st.pairing || st.migration {
+			color = quotaAmber
 		} else if st.enabled && !st.lastAt.IsZero() && (len(st.result.Skipped) > 0 || st.result.V2Unsupported) {
 			color = quotaAmber
 		}
@@ -658,7 +783,6 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 				ui.Text(c, a.t("Account sync", "账号同步")).FontSize(12).FontWeight(600).TextColor(c.Theme().Text)
 				statusRow := ui.Row(c).Gap(6).AlignItems(ui.Center).Label(status)
 				if st.enabled && !st.lastAt.IsZero() {
-					// Row label doubles as hover tooltip with the absolute moment.
 					statusRow.Label(status + " · " + a.t("Last sync ", "上次同步 ") + fullSyncTime(st.lastAt))
 				}
 				statusRow.Children(func() {
@@ -680,15 +804,8 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 					if st.failed {
 						label = a.t("Retry", "重试")
 					}
-					if a.accountSync.password == "" {
-						label = a.t("Enter password", "输入密码")
-					}
-					if accountButton(c, label, a.accountSync.password == "").Disabled(syncing).Clicked() {
-						if a.accountSync.password == "" {
-							a.openAccountBackup("sync")
-						} else {
-							a.syncAccounts()
-						}
+					if accountButton(c, label, false).Disabled(syncing || st.pairing).Clicked() {
+						a.syncAccounts()
 					}
 					if accountButton(c, a.t("Details", "详情"), false).Clicked() {
 						a.accountSync.details = !a.accountSync.details
@@ -700,7 +817,7 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 					if enabled {
 						a.openAccountBackup("sync")
 					} else {
-						// Disabling also deletes this device's remembered password;
+						// Disabling also removes this device's pairing enrollment;
 						// confirm before it happens instead of doing it silently.
 						a.accountSync.pendingOff = true
 					}
@@ -711,10 +828,23 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 		if st.failed && st.detail != "" {
 			ui.Text(c, st.detail).FontSize(10).TextColor(faint(c.Theme())).SingleLine().Ellipsis("…")
 		}
-		if st.result.Unreadable > 0 && !st.failed && !st.locked {
+		// Pairing in progress on THIS device: show the code the other device
+		// will compare against its own approval prompt.
+		if st.pairing && len(a.accountSync.ownPub) > 0 {
+			own := syncclient.AccountDevice{Version: 1, PublicKey: a.accountSync.ownPub, Created: 1}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf(a.t("Snapshots from %d device(s) could not be read with the current password; they may still use the old one. Enter the new password there to finish the change.", "%d 台设备的快照无法用当前密码解开，可能仍在使用旧密码；在那边输入新密码即完成更换。"), st.result.Unreadable)).FontSize(10.5).TextColor(c.Theme().TextMuted).Grow(1)
-				if accountButton(c, a.t("Remove unread snapshots", "移除无法解开的快照"), false).Disabled(a.busy["account-prune"]).Clicked() {
+				ui.Text(c, a.t("Pairing code for this device:", "本设备配对码：")).FontSize(10.5).TextColor(c.Theme().TextMuted)
+				ui.Text(c, own.Fingerprint()).FontSize(11).FontWeight(600).TextColor(quotaAmber)
+			})
+		}
+		// Legacy migration: password-sealed snapshots survived the upgrade.
+		if st.migration && !st.failed {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, fmt.Sprintf(a.t("%d snapshot(s) still use the retired sync password.", "%d 个快照仍使用已淘汰的同步密码。"), st.result.Unreadable)).FontSize(10.5).TextColor(quotaAmber).Grow(1)
+				if accountButton(c, a.t("Import with old password", "用旧密码导入"), false).Disabled(syncing).Clicked() {
+					a.backupUI = accountBackupUI{open: true, mode: "migrate", enableSwitching: true, generation: a.backupUI.generation + 1}
+				}
+				if accountButton(c, a.t("Drop them", "移除旧快照"), false).Disabled(a.busy["account-prune"]).Clicked() {
 					a.accountSync.pendingDropUnreadable = true
 				}
 			})
@@ -733,9 +863,7 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 				}
 				ui.Text(c, a.t("Saved account changes sync automatically, about once a minute while the app runs.", "同步只管理保存的账号，应用运行期间每分钟左右自动同步一次。")).FontSize(10.5).TextColor(faint(c.Theme()))
 				ui.Text(c, a.t("Your current agent sign-ins stay unchanged.", "Agent 当前的登录不会被切换。")).FontSize(10.5).TextColor(faint(c.Theme()))
-				if accountButton(c, a.t("Sync password settings", "同步密码设置"), false).Clicked() {
-					a.openAccountBackup("sync")
-				}
+				a.accountDeviceList(c)
 				if st.failed && strings.Contains(st.message, "64") {
 					if accountButton(c, a.t("Remove other devices' snapshots", "移除其他设备的快照"), false).Disabled(a.busy["account-prune"]).Clicked() {
 						a.accountSync.pendingDropForeign = true
@@ -744,6 +872,88 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 			})
 		}
 	})
+	a.accountPairingDialogs(c)
+}
+
+// accountDeviceList renders the enrolled devices inside the sync details:
+// approved devices can be removed (rotating the master key), pending ones
+// ask for approval after the user compares pairing codes.
+func (a *App) accountDeviceList(c *ui.Context) {
+	if len(a.accountSync.devices) == 0 && a.accountSync.key == "" {
+		return
+	}
+	ui.Text(c, a.t("Paired devices", "已配对的设备")).FontSize(10.5).FontWeight(600).TextColor(c.Theme().TextMuted)
+	ownID := ""
+	if len(a.accountSync.ownPub) > 0 {
+		own := syncclient.AccountDevice{Version: 1, PublicKey: a.accountSync.ownPub, Created: 1}
+		ownID = own.ID()
+	}
+	devices := append([]syncclient.AccountDevice(nil), a.accountSync.devices...)
+	if len(devices) == 0 {
+		ui.Text(c, a.t("Devices appear after the next sync.", "下次同步后显示设备列表。")).FontSize(10.5).TextColor(faint(c.Theme()))
+		return
+	}
+	for _, d := range devices {
+		device := d
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			name := device.Name
+			if name == "" {
+				name = a.t("Unnamed device", "未命名设备")
+			}
+			if device.ID() == ownID {
+				name += a.t(" (this device)", "（本设备）")
+			}
+			state := ""
+			stateColor := faint(c.Theme())
+			if device.Wrapped == nil {
+				state = a.t("waiting for approval", "等待确认")
+				stateColor = quotaAmber
+			}
+			ui.Column(c).Grow(1).Gap(1).Children(func() {
+				ui.Text(c, name).FontSize(10.5).TextColor(c.Theme().Text).SingleLine().Ellipsis("…")
+				ui.Text(c, device.Fingerprint()+" "+state).FontSize(9.5).TextColor(stateColor).SingleLine().Ellipsis("…")
+			})
+			if device.ID() != ownID {
+				if device.Wrapped == nil {
+					if accountButton(c, a.t("Approve", "确认"), false).Disabled(a.busy["account-approve"] || a.accountSync.key == "").Clicked() {
+						a.accountSync.approveID, a.accountSync.approvePub, a.accountSync.approveName = device.ID(), append([]byte(nil), device.PublicKey...), name
+					}
+				} else if accountButton(c, a.t("Remove", "移除"), false).Disabled(a.busy["account-revoke"]).Clicked() {
+					a.accountSync.pendingRevoke = device.ID()
+				}
+			}
+		})
+	}
+}
+
+// accountPairingDialogs hosts the approve/revoke confirmations. They are
+// dangerConfirm-style because approval hands the master key to whatever the
+// enrollment object carries if the user does not actually compare codes.
+func (a *App) accountPairingDialogs(c *ui.Context) {
+	if a.accountSync.approveID != "" {
+		device := syncclient.AccountDevice{Version: 1, PublicKey: a.accountSync.approvePub, Created: 1}
+		open := true
+		text := fmt.Sprintf(a.t("Approve %s? Compare its pairing code with the one shown on that device — they must match exactly: %s. Approving hands it the key that decrypts every synced account.", "确认设备 %s？核对该设备屏幕上显示的配对码，必须完全一致：%s。确认后它将获得解开全部同步账号的密钥。"), a.accountSync.approveName, device.Fingerprint())
+		choice := dangerConfirm(c, &open, a.t("Approve device", "确认设备"), text, a.t("Cancel", "取消"), a.t("Approve", "确认"))
+		if choice == 1 {
+			a.approvePendingDevice()
+		}
+		if !open || choice >= 0 {
+			a.accountSync.approveID, a.accountSync.approvePub, a.accountSync.approveName = "", nil, ""
+		}
+	}
+	if a.accountSync.pendingRevoke != "" {
+		open := true
+		text := a.t("Remove this device? It loses access to synced accounts immediately, and the encryption key rotates so its old copies become useless. Devices still paired re-upload on their next sync.", "移除该设备？它将立即失去同步账号的访问权，加密密钥会轮换，其旧副本将失效。其余已配对设备会在下次同步时重新上传。")
+		choice := dangerConfirm(c, &open, a.t("Remove device", "移除设备"), text, a.t("Cancel", "取消"), a.t("Remove", "移除"))
+		id := a.accountSync.pendingRevoke
+		if choice == 1 {
+			a.revokeAccountDevice(id)
+		}
+		if !open || choice >= 0 {
+			a.accountSync.pendingRevoke = ""
+		}
+	}
 }
 
 func (a *App) accountBackupDialog(c *ui.Context) {
@@ -751,13 +961,8 @@ func (a *App) accountBackupDialog(c *ui.Context) {
 		return
 	}
 	busy := a.busy["account-backup"]
-	cfg := syncclient.ReadAccountSyncConfig()
-	// The same password dialog serves first-time setup, re-entering a password
-	// the app no longer holds, and rotating to a new one; only the wording and
-	// the confirm field differ.
 	syncMode := a.backupUI.mode == "sync"
-	unlock := syncMode && cfg.Enabled && a.accountSync.password == ""
-	change := syncMode && cfg.Enabled && a.accountSync.password != ""
+	migrateMode := a.backupUI.mode == "migrate"
 	needSwitching := syncMode && !a.accountStore.Enabled() && !a.backupUI.enableSwitching
 	ui.DialogBase(c.Key("account-backup"), &a.backupUI.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, .55))
@@ -765,28 +970,22 @@ func (a *App) accountBackupDialog(c *ui.Context) {
 		title := a.t("Import encrypted accounts", "导入加密账号")
 		if a.backupUI.mode == "export" {
 			title = a.t("Export encrypted accounts", "导出加密账号")
-		} else if change {
-			title = a.t("Change sync password", "更改同步密码")
-		} else if unlock {
-			title = a.t("Unlock account sync", "解锁账号同步")
+		} else if migrateMode {
+			title = a.t("Import old sync snapshots", "导入旧同步快照")
 		} else if syncMode {
 			title = a.t("Set up account sync", "设置账号同步")
 		}
 		ui.Text(c, title).FontSize(14).Bold()
-		if syncMode {
+		switch {
+		case syncMode:
 			ui.Text(c, syncclient.ReadConfig().APIURL+" · "+syncclient.SessionLabel()).FontSize(11).TextColor(c.Theme().TextMuted)
-			switch {
-			case change:
-				ui.Text(c, a.t("Devices still using the old password ask for the new one at their next sync; until then their snapshots cannot be read across.", "仍使用旧密码的设备会在下次同步时要求输入新密码；在那之前，新旧快照互相无法读取。")).FontSize(11).TextColor(c.Theme().TextMuted)
-			case unlock:
-				ui.Text(c, a.t("Enter the sync password used on your other devices.", "输入其他设备使用的同步密码。")).FontSize(11).TextColor(c.Theme().TextMuted)
-			default:
-				ui.Text(c, a.t("Use the same password on your devices. Accounts sync automatically once this is set up.", "各设备使用同一个同步密码，设置一次后自动同步。")).FontSize(11).TextColor(c.Theme().TextMuted)
-			}
-		} else {
+			ui.Text(c, a.t("No password is needed: devices pair with each other. If you already sync on another device, approve this one there; otherwise this device becomes the first. The server only ever stores encrypted data.", "无需密码：设备之间互相信任配对。若你已在其他设备同步，在那边确认本设备即可；否则本设备将成为第一台。服务器只存储加密后的数据。")).FontSize(11).TextColor(c.Theme().TextMuted)
+		case migrateMode:
+			ui.Text(c, a.t("Snapshots uploaded before the pairing upgrade are still sealed with your old sync password. Enter it once to merge them; the password is used for this import only and never saved. If you have forgotten it, drop the old snapshots instead — devices re-upload what they still have.", "配对升级前上传的快照仍用旧同步密码加密。输入一次即可并入；密码仅用于本次导入，不会被保存。如果已经忘记，可直接移除旧快照——各设备会重新上传自己仍有的数据。")).FontSize(11).TextColor(c.Theme().TextMuted)
+		default:
 			ui.Text(c, a.t("Use this password to open the backup on another device.", "在其他设备导入备份时，需要输入这个密码。")).FontSize(11).TextColor(c.Theme().TextMuted)
 		}
-		if !syncMode {
+		if !syncMode && !migrateMode {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				label := a.t("Choose backup file", "选择备份文件")
 				if a.backupUI.file != "" {
@@ -798,16 +997,15 @@ func (a *App) accountBackupDialog(c *ui.Context) {
 				}
 			})
 		}
-		confirmPassword := a.backupUI.mode == "export" || change
-		if a.backupUI.preview == nil {
-			passwordLabel := a.t("Account backup password", "同步或备份密码")
-			switch {
-			case change:
-				passwordLabel = a.t("New sync password", "新的同步密码")
-			case syncMode:
-				passwordLabel = a.t("Sync password", "同步密码")
+		confirmPassword := a.backupUI.mode == "export"
+		if a.backupUI.preview == nil && !syncMode {
+			passwordLabel := a.t("Account backup password", "备份密码")
+			placeholder := a.t("Password · at least 10 characters", "密码 · 至少 10 个字符")
+			if migrateMode {
+				passwordLabel = a.t("Old sync password", "旧的同步密码")
+				placeholder = a.t("The password you used before pairing", "升级前使用的同步密码")
 			}
-			input := ui.TextInputBase(c, &a.backupUI.password).Label(passwordLabel).Placeholder(a.t("Password · at least 10 characters", "密码 · 至少 10 个字符")).FillWidth().Padding(8, 10).FontSize(12).Background(c.Theme().Background).Border(1, c.Theme().Border).Radius(4).Disabled(busy)
+			input := ui.TextInputBase(c, &a.backupUI.password).Label(passwordLabel).Placeholder(placeholder).FillWidth().Padding(8, 10).FontSize(12).Background(c.Theme().Background).Border(1, c.Theme().Border).Radius(4).Disabled(busy)
 			if !a.backupUI.showPassword {
 				input.Password()
 			}
@@ -815,17 +1013,14 @@ func (a *App) accountBackupDialog(c *ui.Context) {
 			if confirmPassword {
 				ui.TextInputBase(c, &a.backupUI.confirm).Password().Label(a.t("Confirm backup password", "再次输入口令")).Placeholder(a.t("Confirm password", "再次输入口令")).FillWidth().Padding(8, 10).FontSize(12).Background(c.Theme().Background).Border(1, c.Theme().Border).Radius(4).Disabled(busy)
 			}
-			if syncMode && (!unlock || !cfg.Remember) {
-				ui.Checkbox(c, &a.backupUI.remember, a.t("Remember on this device", "在此设备记住密码")).FontSize(11)
-				ui.Text(c, a.t("Stored in your system credential store for automatic sync after restarting.", "保存到系统凭据库，下次启动自动同步。")).FontSize(10.5).TextColor(faint(c.Theme()))
-			}
-			if syncMode && !a.accountStore.Enabled() {
-				// Sync manages saved copies of sign-ins, so enabling it turns
-				// account switching on; make that side effect explicit.
-				ui.Checkbox(c, &a.backupUI.enableSwitching, a.t("Enable account switching (required for sync)", "同时开启账号切换（账号同步需要）")).FontSize(11)
-				ui.Text(c, a.t("Sync keeps saved copies of the agents' sign-ins on this device, which account switching manages.", "账号同步会在本机保存 Agent 登录的副本，由账号切换管理。")).FontSize(10.5).TextColor(faint(c.Theme()))
-			}
-		} else {
+		}
+		if syncMode && !a.accountStore.Enabled() {
+			// Sync manages saved copies of sign-ins, so enabling it turns
+			// account switching on; make that side effect explicit.
+			ui.Checkbox(c, &a.backupUI.enableSwitching, a.t("Enable account switching (required for sync)", "同时开启账号切换（账号同步需要）")).FontSize(11)
+			ui.Text(c, a.t("Sync keeps saved copies of the agents' sign-ins on this device, which account switching manages.", "账号同步会在本机保存 Agent 登录的副本，由账号切换管理。")).FontSize(10.5).TextColor(faint(c.Theme()))
+		}
+		if a.backupUI.preview != nil {
 			ui.Text(c, fmt.Sprintf(a.t("%d accounts in this backup", "备份包含 %d 个账号"), len(a.backupUI.preview.Entries))).FontSize(12).Bold()
 			ui.Scroll(c).MaxHeight(200).Children(func() {
 				ui.Column(c).Gap(5).Children(func() {
@@ -856,23 +1051,50 @@ func (a *App) accountBackupDialog(c *ui.Context) {
 				label = a.t("Import backup accounts", "导入备用账号")
 			} else if a.backupUI.mode == "export" {
 				label = a.t("Export encrypted backup", "导出加密备份")
-			} else if change {
-				label = a.t("Change password", "更改密码")
-			} else if unlock {
-				label = a.t("Unlock and sync", "解锁并同步")
+			} else if migrateMode {
+				label = a.t("Import old snapshots", "导入旧快照")
 			} else if syncMode {
 				label = a.t("Start syncing", "开始同步")
 			}
-			disabled := busy || needSwitching || syncMode && a.accountSync.authRequired || a.backupUI.mode != "sync" && a.backupUI.file == ""
-			if a.backupUI.preview == nil {
+			disabled := busy || needSwitching || syncMode && a.accountSync.authRequired || a.backupUI.mode == "import" && a.backupUI.file == "" || a.backupUI.mode == "export" && a.backupUI.file == ""
+			if a.backupUI.preview == nil && !syncMode {
 				disabled = disabled || accounts.CheckBackupPassword(a.backupUI.password) != nil || confirmPassword && a.backupUI.password != a.backupUI.confirm
 			}
 			if settingsButton(c, label, true).Disabled(disabled).Clicked() {
-				a.runAccountBackup()
+				if migrateMode {
+					a.runAccountMigration()
+				} else {
+					a.runAccountBackup()
+				}
 			}
 		})
 	})
 	if !a.backupUI.open {
 		a.closeAccountBackup()
 	}
+}
+
+// runAccountMigration validates the typed legacy password once and hands it
+// to the migration sync. The dialog closes only after the password actually
+// opens something; a wrong password stays in place for correction.
+func (a *App) runAccountMigration() {
+	if a.busy["account-backup"] || a.busy["account-sync"] {
+		return
+	}
+	password, generation := a.backupUI.password, a.backupUI.generation
+	if accounts.CheckBackupPassword(password) != nil {
+		a.backupUI.message = a.accountBackupError(accounts.ErrShortPassword)
+		return
+	}
+	a.work("account-backup", func() func() {
+		// No network needed for the sanity check: wrong passwords are caught
+		// by the migration sync itself, which is the authoritative open.
+		return func() {
+			if generation != a.backupUI.generation {
+				return
+			}
+			a.closeAccountBackup()
+			a.migrateLegacyPassword(password)
+		}
+	})
 }

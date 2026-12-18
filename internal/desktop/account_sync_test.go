@@ -22,37 +22,10 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncclient"
 )
 
-type memoryAccountPasswords struct {
-	mu     sync.Mutex
-	values map[string]string
-}
-
-func (m *memoryAccountPasswords) Get(scope string) (string, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	v, ok := m.values[scope]
-	if !ok {
-		return "", errors.New("missing fixture secret")
-	}
-	return v, nil
-}
-func (m *memoryAccountPasswords) Set(scope, password string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.values[scope] = password
-	return nil
-}
-func (m *memoryAccountPasswords) Delete(scope string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	delete(m.values, scope)
-	return nil
-}
-
 func settleAccountSync(t *testing.T, a *App) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
-	for a.busy["account-sync"] || a.busy["account-restore"] || a.busy["account-prune"] || a.busy["account-drop-own"] {
+	for a.busy["account-sync"] || a.busy["account-prune"] || a.busy["account-drop-own"] {
 		a.drain()
 		if time.Now().After(deadline) {
 			t.Fatal("account sync worker did not finish")
@@ -61,7 +34,7 @@ func settleAccountSync(t *testing.T, a *App) {
 	}
 }
 
-func TestAccountSyncRemembersPasswordAndSurvivesTemporaryFailure(t *testing.T) {
+func TestAccountSyncPairsAndSurvivesTemporaryFailure(t *testing.T) {
 	a := fixture(t)
 	var failed atomic.Bool
 	var mu sync.Mutex
@@ -79,7 +52,7 @@ func TestAccountSyncRemembersPasswordAndSurvivesTemporaryFailure(t *testing.T) {
 		defer mu.Unlock()
 		switch {
 		case r.URL.Path == "/v1/capabilities":
-			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1}`)
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1,"account_devices":1}`)
 		case r.URL.Path == "/v1/objects":
 			names := []string{}
 			for name := range objects {
@@ -90,6 +63,9 @@ func TestAccountSyncRemembersPasswordAndSurvivesTemporaryFailure(t *testing.T) {
 			name := strings.TrimPrefix(r.URL.Path, "/v1/objects/")
 			if r.Method == "PUT" {
 				objects[name], _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			} else if r.Method == "DELETE" {
+				delete(objects, name)
 				w.WriteHeader(http.StatusNoContent)
 			} else if raw, ok := objects[name]; ok {
 				_, _ = w.Write(raw)
@@ -107,33 +83,37 @@ func TestAccountSyncRemembersPasswordAndSurvivesTemporaryFailure(t *testing.T) {
 	if err := syncclient.CompleteLogin(context.Background(), ts.URL, syncclient.Authorization{DeviceCode: "fixture", ExpiresIn: 60}); err != nil {
 		t.Fatal(err)
 	}
-	passwords := &memoryAccountPasswords{values: map[string]string{}}
-	a.accountPasswords = passwords
+	// Setup is passwordless: the dialog asks for nothing but the switching
+	// consent, and the first sync self-enrolls this device.
 	a.openAccountBackup("sync")
-	a.backupUI.password = "fixture123"
 	a.runAccountBackup()
 	settleAccountSync(t, a)
 	if a.accountSync.failed || a.accountSync.lastAt.IsZero() {
-		t.Fatal("setup did not start syncing")
+		t.Fatalf("setup did not start syncing: %q %q", a.accountSync.message, a.accountSync.detail)
 	}
-	scope, err := syncclient.AccountSyncScope()
-	if err != nil {
-		t.Fatal(err)
+	if a.accountSync.key == "" || a.accountSync.pairing {
+		t.Fatal("first device did not acquire the master key")
 	}
-	if saved, err := passwords.Get(scope); err != nil || saved != "fixture123" {
-		t.Fatal("successful setup did not remember password")
+	// No password was typed or remembered anywhere: the key comes from the
+	// device enrollment object on the server.
+	if a.backupUI.password != "" {
+		t.Fatal("pairing setup asked for a password")
 	}
+	key := a.accountSync.key
+	// Restart: the in-memory key is gone, and the next sync re-acquires it
+	// by unwrapping the enrollment object — no user interaction.
+	a.accountSync.key = ""
 	a.lockAccountSync()
 	a.syncAccounts()
 	settleAccountSync(t, a)
-	if a.accountSync.password != "fixture123" || a.accountSync.failed {
-		t.Fatal("restart required typing the remembered password again")
+	if a.accountSync.key != key || a.accountSync.failed {
+		t.Fatal("restart required user interaction to keep syncing")
 	}
 	failed.Store(true)
 	a.syncAccounts()
 	settleAccountSync(t, a)
-	if !a.accountSync.failed || a.accountSync.password != "fixture123" {
-		t.Fatal("temporary sync error discarded the password")
+	if !a.accountSync.failed {
+		t.Fatal("temporary sync error was not reported")
 	}
 	failed.Store(false)
 	a.syncAccounts()
@@ -141,40 +121,31 @@ func TestAccountSyncRemembersPasswordAndSurvivesTemporaryFailure(t *testing.T) {
 	if a.accountSync.failed {
 		t.Fatal("retry did not recover")
 	}
-	// Changing the password reseals this device's snapshot, updates the
-	// remembered password, and the next start keeps syncing without it.
-	a.openAccountBackup("sync")
-	a.backupUI.password = "rotated-passphrase"
-	a.backupUI.confirm = a.backupUI.password
-	a.runAccountBackup()
-	settleAccountSync(t, a)
-	if a.accountSync.failed || a.accountSync.prevPassword != "" {
-		t.Fatalf("password change did not complete: %s", a.accountSync.message)
-	}
-	if saved, err := passwords.Get(scope); err != nil || saved != "rotated-passphrase" {
-		t.Fatal("password change did not update the remembered password")
-	}
-	a.lockAccountSync()
-	a.syncAccounts()
-	settleAccountSync(t, a)
-	if a.accountSync.failed || a.accountSync.password != "rotated-passphrase" {
-		t.Fatal("sync after a password change required the old password")
-	}
+	// Turning sync off unpairs: the enrollment object leaves the server and
+	// the device key file is forgotten.
 	if err := a.disableAccountSync(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(3 * time.Second)
 	for {
-		_, err := passwords.Get(scope)
-		if err != nil {
+		a.drain()
+		mu.Lock()
+		devices := 0
+		for name := range objects {
+			if strings.HasPrefix(name, "accounts-device-") {
+				devices++
+			}
+		}
+		mu.Unlock()
+		if devices == 0 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("turning sync off retained the saved password")
+			t.Fatal("turning sync off kept this device enrolled")
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if a.accountSync.password != "" || syncclient.ReadAccountSyncConfig().Enabled {
+	if syncclient.ReadAccountSyncConfig().Enabled {
 		t.Fatal("turning off sync retained its enabled state")
 	}
 }
@@ -200,22 +171,23 @@ func TestAccountSyncSettingsAreReadable(t *testing.T) {
 	if err := syncclient.SaveAccountSyncConfig(syncclient.AccountSyncConfig{Enabled: true, Scope: "fixture-scope", Remember: true}); err != nil {
 		t.Fatal(err)
 	}
-	a.accountSync = accountSyncState{password: "fixture123", scope: "fixture-scope", lastAt: time.Now().Add(-2 * time.Minute), result: syncclient.AccountSyncResult{SyncResult: accounts.SyncResult{Total: 3}, Devices: 2, Unreadable: 1}}
+	a.accountSync = accountSyncState{key: "fixture-master-key", scope: "fixture-scope", migration: true, lastAt: time.Now().Add(-2 * time.Minute), result: syncclient.AccountSyncResult{SyncResult: accounts.SyncResult{Total: 3}, Devices: 2, Unreadable: 1}}
 	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.accountsView(c); a.accountBackupDialog(c) }, 800, 780)
 	if !tt.HasText("已同步 3 个账号 · 来自 2 台设备 · 2 分钟前") {
 		t.Fatal("sync status does not tell the user what is synchronized")
 	}
-	if !tt.HasText("1 台设备的快照无法用当前密码解开") {
-		t.Fatal("an unreadable device snapshot is not reported")
+	if !tt.HasText("1 个快照仍使用已淘汰的同步密码") {
+		t.Fatalf("an unreadable legacy snapshot is not reported: %q", tt.Texts())
 	}
 	capture(t, tt, "go-account-sync-ready")
-	// With sync enabled and the password known, the dialog rotates the password.
-	a.openAccountBackup("sync")
+	// With legacy snapshots around, the migration dialog asks for the old
+	// password exactly once.
+	a.backupUI = accountBackupUI{open: true, mode: "migrate", enableSwitching: true, generation: a.backupUI.generation + 1}
 	tt.Frame()
-	if !tt.HasText("更改同步密码") || !tt.HasText("新的同步密码") || !tt.HasText("再次输入口令") {
-		t.Fatal("changing the password shows the wrong dialog")
+	if !tt.HasText("导入旧同步快照") || !tt.HasText("旧的同步密码") {
+		t.Fatal("legacy migration shows the wrong dialog")
 	}
-	capture(t, tt, "go-account-sync-change")
+	capture(t, tt, "go-account-sync-migrate")
 }
 
 func TestAccountSyncSetupOffersSignInWhenCachedSessionIsInvalid(t *testing.T) {
@@ -230,7 +202,6 @@ func TestAccountSyncSetupOffersSignInWhenCachedSessionIsInvalid(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.openAccountBackup("sync")
-	a.backupUI.password = "fixture123"
 	a.runAccountBackup()
 	if !a.backupUI.open || !a.accountSync.authRequired || syncclient.ReadAccountSyncConfig().Enabled {
 		t.Fatal("invalid sign-in did not leave setup recoverable")
@@ -340,7 +311,7 @@ func TestAccountSyncDisableRequiresConfirmation(t *testing.T) {
 	if err := syncclient.SaveAccountSyncConfig(syncclient.AccountSyncConfig{Enabled: true, Scope: "fixture-scope", Remember: true}); err != nil {
 		t.Fatal(err)
 	}
-	a.accountSync = accountSyncState{password: "fixture123", scope: "fixture-scope"}
+	a.accountSync = accountSyncState{key: "fixture-master-key", scope: "fixture-scope"}
 	tt := ui.NewTester(func(c *ui.Context) { a.theme(c); a.accountsView(c); a.accountSyncConfirms(c); a.accountBackupDialog(c) }, 800, 780)
 	a.accountSync.pendingOff = true
 	tt.Frame()
@@ -358,7 +329,7 @@ func TestAccountSyncDisableRequiresConfirmation(t *testing.T) {
 	a.accountSync.pendingOff = true
 	tt.Frame()
 	click(t, tt, "关闭同步")
-	if syncclient.ReadAccountSyncConfig().Enabled || a.accountSync.password != "" {
+	if syncclient.ReadAccountSyncConfig().Enabled || a.accountSync.key != "" {
 		t.Fatal("confirming the dialog did not turn account sync off")
 	}
 	// Sync is off and switching is off: the dialog is first-time setup again,
@@ -403,17 +374,156 @@ func TestAccountsPageOwnsAccountSync(t *testing.T) {
 	if err := syncclient.SaveAccountSyncConfig(syncclient.AccountSyncConfig{Enabled: true, Scope: "fixture-scope"}); err != nil {
 		t.Fatal(err)
 	}
-	a.accountSync = accountSyncState{password: "fixture123", scope: "fixture-scope", lastAt: time.Now().Add(-2 * time.Minute), result: syncclient.AccountSyncResult{SyncResult: accounts.SyncResult{Total: 3}, Devices: 2}}
+	a.accountSync = accountSyncState{key: "fixture-master-key", scope: "fixture-scope", lastAt: time.Now().Add(-2 * time.Minute), result: syncclient.AccountSyncResult{SyncResult: accounts.SyncResult{Total: 3}, Devices: 2}}
 	tt.Frame()
 	if !tt.HasText("已同步 3 个账号 · 来自 2 台设备 · 2 分钟前") || !tt.HasText("立即同步") {
 		t.Fatalf("the accounts page does not show the sync status: %q", tt.Texts())
 	}
 	capture(t, tt, "go-account-sync-manager-row")
-	// Without the password the page offers the unlock dialog, titled as unlock.
-	a.accountSync.password = ""
+	// A device waiting for approval shows its pairing state instead of syncing.
+	a.accountSync.key = ""
+	a.accountSync.pairing = true
 	tt.Frame()
-	click(t, tt, "输入密码")
-	if !tt.HasText("解锁账号同步") || !tt.HasText("解锁并同步") {
-		t.Fatal("re-entering a password shows the setup dialog instead of unlock")
+	if !tt.HasText("本设备正在等待确认") {
+		t.Fatal("pairing state is not surfaced on the accounts page")
+	}
+}
+
+// TestTwoDevicesPairEndToEnd runs the full pairing handshake through the
+// desktop sync loop: a foreign device publishes its enrollment, the local
+// device lists it as pending, and after approval the foreign device unwraps
+// the very same master key — no password ever involved.
+func TestTwoDevicesPairEndToEnd(t *testing.T) {
+	a := fixture(t)
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/auth/github/token" {
+			fmt.Fprintf(w, `{"sync_token":"fixture-token","login":"fixture-user","expires_at":%d}`, time.Now().Add(time.Hour).Unix())
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/capabilities":
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1,"account_devices":1}`)
+		case r.URL.Path == "/v1/objects":
+			names := []string{}
+			for name := range objects {
+				names = append(names, name)
+			}
+			_ = json.NewEncoder(w).Encode(names)
+		case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/objects/")
+			if r.Method == "PUT" {
+				objects[name], _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			} else if r.Method == "DELETE" {
+				delete(objects, name)
+				w.WriteHeader(http.StatusNoContent)
+			} else if raw, ok := objects[name]; ok {
+				_, _ = w.Write(raw)
+			} else {
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	if err := syncclient.SaveConfig(syncclient.Config{Enabled: true, APIURL: ts.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncclient.CompleteLogin(context.Background(), ts.URL, syncclient.Authorization{DeviceCode: "fixture", ExpiresIn: 60}); err != nil {
+		t.Fatal(err)
+	}
+	// First device: enable sync, self-enrolls.
+	a.openAccountBackup("sync")
+	a.runAccountBackup()
+	settleAccountSync(t, a)
+	if a.accountSync.key == "" {
+		t.Fatal("first device did not self-enroll")
+	}
+	key := a.accountSync.key
+
+	// A foreign device joins: it sees no wrapped key and stays pending.
+	foreign, err := syncclient.GenerateAccountDeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending, err := syncclient.AcquireAccountKey(context.Background(), foreign)
+	if err != nil || !pending.Pairing {
+		t.Fatalf("foreign device should be pairing, got pairing=%v err=%v", pending.Pairing, err)
+	}
+
+	// Local device picks the pending enrollment up and shows it.
+	a.syncAccounts()
+	settleAccountSync(t, a)
+	var pendingDevice *syncclient.AccountDevice
+	for i := range a.accountSync.devices {
+		if a.accountSync.devices[i].Wrapped == nil {
+			pendingDevice = &a.accountSync.devices[i]
+		}
+	}
+	if pendingDevice == nil {
+		t.Fatal("the pending foreign device is not listed")
+	}
+	if pendingDevice.Fingerprint() == "" {
+		t.Fatal("pairing code is empty")
+	}
+
+	// Approve it through the desktop action.
+	a.accountSync.approveID, a.accountSync.approvePub, a.accountSync.approveName = pendingDevice.ID(), append([]byte(nil), pendingDevice.PublicKey...), "foreign"
+	a.approvePendingDevice()
+	deadline := time.Now().Add(5 * time.Second)
+	for a.busy["account-approve"] || a.busy["account-sync"] {
+		a.drain()
+		if time.Now().After(deadline) {
+			t.Fatal("approve worker did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	// The foreign device now unwraps the SAME master key.
+	got, err := syncclient.AcquireAccountKey(context.Background(), foreign)
+	if err != nil || got.Pairing || got.Key != key {
+		t.Fatalf("foreign device key mismatch: pairing=%v err=%v same=%v", got.Pairing, err, got.Key == key)
+	}
+
+	// Revoking the foreign device rotates the key: the old unwrap fails for
+	// it while the local device re-acquires the new key by itself.
+	a.syncAccounts()
+	settleAccountSync(t, a)
+	var foreignID string
+	for i := range a.accountSync.devices {
+		if a.accountSync.devices[i].Wrapped != nil && len(a.accountSync.ownPub) > 0 {
+			own := syncclient.AccountDevice{Version: 1, PublicKey: a.accountSync.ownPub, Created: 1}
+			if a.accountSync.devices[i].ID() != own.ID() {
+				foreignID = a.accountSync.devices[i].ID()
+			}
+		}
+	}
+	if foreignID == "" {
+		t.Fatal("approved foreign device is not listed")
+	}
+	a.revokeAccountDevice(foreignID)
+	deadline = time.Now().Add(5 * time.Second)
+	for a.busy["account-revoke"] || a.busy["account-sync"] {
+		a.drain()
+		if time.Now().After(deadline) {
+			t.Fatal("revoke worker did not finish")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if a.accountSync.key == "" || a.accountSync.key == key {
+		t.Fatal("revocation did not rotate the master key")
+	}
+	after, err := syncclient.AcquireAccountKey(context.Background(), foreign)
+	if err != nil {
+		// The revoked enrollment object is gone entirely: treat as access denied.
+		return
+	}
+	if !after.Pairing && after.Key == a.accountSync.key {
+		t.Fatal("revoked device can still unwrap the rotated key")
 	}
 }

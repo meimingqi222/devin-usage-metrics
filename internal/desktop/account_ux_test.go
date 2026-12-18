@@ -204,7 +204,7 @@ func TestSkippedAccountIsNamedWhereItIsManaged(t *testing.T) {
 		t.Fatal(err)
 	}
 	signInFixture(t)
-	a.accountSync.password, a.accountSync.scope = "password-1234", "s"
+	a.accountSync.key, a.accountSync.scope = "fixture-master-key", "s"
 	a.accountSync.lastAt = time.Now()
 	a.accountSync.result.Total = 1
 	a.accountSync.result.Skipped = []accounts.SkippedAccount{{Provider: "claude", ProfileID: "home", Label: "home@example.com", Reason: accounts.SkipMissingCopy}}

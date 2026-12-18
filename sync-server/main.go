@@ -243,7 +243,7 @@ func (s *server) capabilities(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.tenant(w, r); !ok {
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]int{"account_backups": 1, "account_backups_v2": 1})
+	writeJSON(w, http.StatusOK, map[string]int{"account_backups": 1, "account_backups_v2": 1, "account_devices": 1})
 }
 
 type githubDeviceCode struct {
@@ -863,8 +863,11 @@ func (s *server) gcTenant(tenant string, now time.Time) (int, error) {
 	return deleted, nil
 }
 
+// accountBackupObject reports the per-tenant objects clients may delete and
+// that GC must never reap: sealed snapshots and device enrollment objects
+// (which carry only master keys wrapped to device public keys).
 func accountBackupObject(name string) bool {
-	for _, prefix := range []string{"accounts-v1-", "accounts-v2-"} {
+	for _, prefix := range []string{"accounts-v1-", "accounts-v2-", "accounts-device-"} {
 		digest := strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".json")
 		if name != prefix+digest+".json" || len(digest) != 64 {
 			continue
