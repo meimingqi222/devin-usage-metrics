@@ -1,5 +1,7 @@
 package analytics
 
+import "math"
+
 // CacheHitRate is the share of the prompt read from the cache: cache reads
 // over new input plus cache reads plus cache writes. Output is not part of
 // the prompt. ok is false when there was no prompt to measure.
@@ -53,6 +55,22 @@ func Decode(out, ttft, total float64) (window float64, r SpeedResult) {
 		return 0, SpeedBurst
 	}
 	return w, SpeedMeasured
+}
+
+// EndToEndTPS returns output tokens per second over the complete response
+// window, including the wait for the first token. Unlike Decode, it also
+// applies to bursts and responses without TTFT. Sub-millisecond durations
+// remain valid; only missing, non-positive, or non-finite measurements are
+// rejected. Session values should sum output and total time before dividing.
+func EndToEndTPS(out, total float64) (speed float64, ok bool) {
+	if out <= 0 || total <= 0 || math.IsNaN(out) || math.IsNaN(total) || math.IsInf(out, 0) || math.IsInf(total, 0) {
+		return 0, false
+	}
+	speed = out / total * 1000
+	if math.IsNaN(speed) || math.IsInf(speed, 0) {
+		return 0, false
+	}
+	return speed, true
 }
 
 // Floor returns a lower-bound generation window in ms when a request recorded

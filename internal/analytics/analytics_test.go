@@ -3,6 +3,7 @@ package analytics_test
 import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/analytics"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
+	"math"
 	"testing"
 	"time"
 )
@@ -136,6 +137,57 @@ func TestDecodeSeparatesStreamsFromBursts(t *testing.T) {
 		w, r := analytics.Decode(c.out, c.ttft, c.total)
 		if w != c.window || r != c.want {
 			t.Errorf("%s: window %v result %v, want %v %v", c.name, w, r, c.window, c.want)
+		}
+	}
+}
+
+func TestEndToEndTPSIncludesFirstTokenLatency(t *testing.T) {
+	window, result := analytics.Decode(1000, 900, 10900)
+	generation := 1000 * 1000 / window
+	inclusive, ok := analytics.EndToEndTPS(1000, 10900)
+	const wantInclusive = 1000.0 * 1000.0 / 10900.0
+	if result != analytics.SpeedMeasured || !ok || math.Abs(generation-100) > 1e-9 || math.Abs(inclusive-wantInclusive) > 1e-9 {
+		t.Fatalf("generation %v (%v), end-to-end %v (%v)", generation, result, inclusive, ok)
+	}
+	if inclusive >= generation {
+		t.Fatalf("end-to-end TPS %v must include the first-token wait and be below generation TPS %v", inclusive, generation)
+	}
+
+	for _, c := range []struct {
+		name       string
+		out, total float64
+		want       float64
+	}{
+		{"no TTFT still has end-to-end speed", 100, 5000, 20},
+		{"burst still has end-to-end speed", 75, 1693, 75.0 * 1000.0 / 1693.0},
+		{"sub-millisecond duration", 2, .5, 4000},
+		{"very small positive duration", 1, .001, 1000000},
+		{"large finite values", math.MaxFloat64, math.MaxFloat64, 1000},
+	} {
+		got, ok := analytics.EndToEndTPS(c.out, c.total)
+		if !ok || math.Abs(got-c.want) > 1e-9 {
+			t.Errorf("%s: got %v, %v; want %v, true", c.name, got, ok, c.want)
+		}
+	}
+}
+
+func TestEndToEndTPSRejectsMissingAndInvalidMeasurements(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		out, total float64
+	}{
+		{"no output", 0, 1000},
+		{"negative output", -1, 1000},
+		{"no duration", 100, 0},
+		{"negative duration", 100, -1},
+		{"NaN output", math.NaN(), 1000},
+		{"NaN duration", 100, math.NaN()},
+		{"infinite output", math.Inf(1), 1000},
+		{"infinite duration", 100, math.Inf(1)},
+		{"overflow", math.MaxFloat64, math.SmallestNonzeroFloat64},
+	} {
+		if got, ok := analytics.EndToEndTPS(c.out, c.total); ok || got != 0 {
+			t.Errorf("%s: got %v, %v; want 0, false", c.name, got, ok)
 		}
 	}
 }

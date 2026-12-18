@@ -10,7 +10,7 @@
 
 - 读取 Devin、Claude Code、Codex、Step Code、Antigravity、Grok Build、ZCode、OpenCode、pi-agent、omp、MimoCode、WorkBuddy / CodeBuddy、DimAgent、DeepSeek Harness、River Pilot 的本地历史。
 - 按日（15 天）/ 周（12 周）/ 月（12 个月）聚合，堆叠 Token 图、模型分布、自报/API 等价费用、设备筛选。
-- 最近 500 条会话、搜索、模型识别、Token 总数、时间范围、TTFT 中位数及续读命令。
+- 最近 500 条会话、搜索、模型识别、Token 总数、时间范围、TTFT 中位数、生成/端到端 TPS 及续读命令。
 - Claude、Codex、Grok、Devin、Antigravity 实时配额，缓存过期标记与限流冷却；钥匙串访问需明确开启。
 - 可选的 Devin / Claude Code / Codex / Antigravity / Grok 账号切换：从配额卡片或托盘选择账号；需要在设置中明确开启，开启后仅在本机保存账号名称与登录副本，运行中的会话在重启前仍使用原账号。
 - 添加账号不覆盖当前登录：Devin 使用官方授权码页面或 Token/JSON 导入（兼容 cockpit-tools 的 Windsurf 账号导出），Claude Code / Codex 在独立配置目录里走官方浏览器登录，Antigravity 使用应用内 Google OAuth，登录完成后直接加入账号列表。Codex 的 API 模式、以及没有本地 OAuth 登录的 Claude API-key 模式不会被当成可切换账号；配额卡片仍可显示其 API 模式状态。
@@ -20,6 +20,12 @@
 - 原生桌面窗口与托盘配额面板，中英双语 UI 并记住选择。CLI 人类可读输出目前仍为英文，CSV 列名固定英文。
 
 - River Pilot（`--agent riverpilot`，兼容 `river-pilot` / `river_pilot`）：只读连接 `threads.sqlite` 的 `threads` 与 `events` 表，不读取登录凭证或应用配置。默认位置是 Windows `%LOCALAPPDATA%\river-pilot\threads.sqlite`、macOS `$HOME/Library/Application Support/river-pilot/threads.sqlite`、Linux `${XDG_DATA_HOME:-$HOME/.local/share}/river-pilot/threads.sqlite`；可设置 `RIVER_PILOT_HOME` 指定其数据目录（`$RIVER_PILOT_HOME/threads.sqlite`）。每个带用量的 `kind:call` 事件按完成时间生成一个 Turn（缺失时回退到开始时间），模型取 `routing.model`。River Pilot 的 `input_tokens` 已含缓存读取和写入、`output_tokens` 含推理 Token，导入时只拆分一次以避免重复累计。首字延迟与总耗时分别由 `startedAt`、`firstVisibleAt`、`completedAt` 计算，`responseId` 用于线程内去重；无用量或缺失开始时间的事件不生成 Turn，格式错误的 JSON 记录错误后继续读取。当前不读取 `archived_segments` 压缩归档段，因此超出实时事件列表的历史不在统计范围。
+
+### 会话速度指标
+
+会话详情与请求明细同时展示两种互补的输出速度。**生成 TPS** 按 `OutputTokens / (TotalTimeMs - TTFTMs) * 1000` 衡量持续流式生成速度，不含首字延迟；已有的突发响应/计时过滤以及缺少 TTFT 时长回复的下限估算保持不变。**端到端 TPS** 按 `OutputTokens / TotalTimeMs * 1000` 衡量用户感受到的完整响应吞吐，含首字延迟。会话汇总采用 Token 总量除以符合条件的总耗时，而非逐请求速度的平均值。
+
+两种指标使用相同的导入后 `OutputTokens`：Agent 将推理输出计入其中时也一并统计，缓存读取/写入属于输入，不重复添加。突发响应和缺少 TTFT 的响应也有端到端 TPS；只有输出或总耗时缺失、非正数或非有限值时不显示。大于零的亚毫秒耗时受支持。计时范围取决于各导入器记录的模型响应耗时，不一定等于整段对话的实际墙上时间。
 
 ## 环境要求
 

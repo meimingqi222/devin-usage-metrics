@@ -10,7 +10,7 @@ Local coding-agent analytics, now implemented in **Go + [MyGo native UI](https:/
 
 - Local history importers: Devin, Claude Code, Codex, Step Code, Antigravity, Grok Build, ZCode, OpenCode, pi-agent, omp, MimoCode, WorkBuddy / CodeBuddy, DimAgent, DeepSeek Harness, and River Pilot (`riverpilot`).
 - Daily (15), weekly (12), and monthly (12) calendar buckets, stacked token charts, per-model distributions, recorded/API-equivalent costs, and device filtering.
-- Latest 500 sessions, search, token totals, model resolution, timestamps, median TTFT and resume commands.
+- Latest 500 sessions, search, token totals, model resolution, timestamps, median TTFT, generation/end-to-end TPS and resume commands.
 - Live quotas for Claude, Codex, Grok, Devin and Antigravity, including cached/stale results and rate-limit cooldowns. Keychain discovery requires opt-in.
 - Optional account switching for Devin, Claude Code, Codex, Antigravity and Grok from the quota card or tray. It stores account names and sign-in copies locally only after opt-in; running sessions keep their account until restarted.
 - Adding an account does not replace the current sign-in: Devin uses the official authorization-code page or Token/JSON import (including cockpit-tools Windsurf exports), Claude Code and Codex use their own browser login in an isolated config directory, and Antigravity uses in-app Google OAuth. Codex API-key mode, and Claude setups with only an API key and no local OAuth login, are not treated as switchable accounts; the quota card can still show the API mode.
@@ -20,6 +20,12 @@ Local coding-agent analytics, now implemented in **Go + [MyGo native UI](https:/
 - Native desktop window and tray quota panel; English/Chinese UI with persisted preference. CLI human-readable output currently remains English; CSV columns are stable English identifiers.
 
 - River Pilot (`--agent riverpilot`, with aliases `river-pilot` / `river_pilot`): connects read-only to the `threads` and `events` tables in `threads.sqlite`; it never reads sign-in credentials or application configuration. Default locations are Windows `%LOCALAPPDATA%\river-pilot\threads.sqlite`, macOS `$HOME/Library/Application Support/river-pilot/threads.sqlite`, and Linux `${XDG_DATA_HOME:-$HOME/.local/share}/river-pilot/threads.sqlite`. Set `RIVER_PILOT_HOME` to override its data directory (`$RIVER_PILOT_HOME/threads.sqlite`). Each usage-bearing `kind:call` event becomes a Turn at `completedAt` (or `startedAt` when completion is absent), using `routing.model`. River Pilot's `input_tokens` already includes cache reads/writes and `output_tokens` includes reasoning, so the importer separates these counters once instead of counting them twice. TTFT and total duration use `startedAt`, `firstVisibleAt`, and `completedAt`. `responseId` deduplicates calls within a thread; events without usage or a valid `startedAt` do not become Turns, and malformed JSON records an error without aborting other events. The compressed `archived_segments` encoding is not currently decoded, so history outside the live event list is not imported.
+
+### Session speed metrics
+
+Session details and their request tables show two complementary output-speed metrics. **Generation TPS** measures sustained streaming as `OutputTokens / (TotalTimeMs - TTFTMs) * 1000` and excludes first-token latency; its existing burst/timing checks and lower-bound fallback for long replies without TTFT are unchanged. **End-to-end TPS** measures user-perceived response throughput as `OutputTokens / TotalTimeMs * 1000`, including first-token latency. Session values use summed output divided by summed eligible time, not an average of per-request speeds.
+
+Both metrics use the same imported `OutputTokens`, including reasoning output where the agent includes it; cache read/write tokens are inputs and are not added. End-to-end TPS also applies to bursts and responses without TTFT. It is omitted only when output or total duration is missing, non-positive, or non-finite; positive sub-millisecond durations are supported. Timing is limited to each importer's recorded model-response duration, not necessarily wall-clock time for an entire conversation.
 
 ## Requirements
 

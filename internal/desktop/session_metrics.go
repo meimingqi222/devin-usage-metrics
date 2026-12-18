@@ -189,6 +189,16 @@ func (a *App) sessionSpeed(c *ui.Context, u sessionUsage) {
 	ui.Text(c, "— · "+why).Grow(1).FontSize(12).TextColor(t.TextMuted)
 }
 
+func (a *App) sessionEndToEndSpeed(c *ui.Context, u sessionUsage) {
+	t := c.Theme()
+	if speed, ok := analytics.EndToEndTPS(u.inclusiveOut, u.inclusiveMs); ok && u.inclusiveCount > 0 {
+		ui.Text(c, fmt.Sprintf("%.0f tok/s", speed)).FontSize(12).TextColor(t.Accent)
+		ui.Text(c, fmt.Sprintf(a.t("· %d/%d requests timed · output / total response time, incl. first-token latency", "· %d/%d 条有可用计时 · 输出 ÷ 总响应耗时，含首字延迟"), u.inclusiveCount, u.turns)).Grow(1).FontSize(12).TextColor(t.TextMuted)
+		return
+	}
+	ui.Text(c, a.t("— · no output tokens or positive total response time", "— · 没有输出 token 或有效的总响应耗时")).Grow(1).FontSize(12).TextColor(t.TextMuted)
+}
+
 // sessionRequests is the expandable table of the session's model calls in
 // the loaded window, newest first.
 func (a *App) sessionRequests(c *ui.Context, u sessionUsage) {
@@ -214,7 +224,7 @@ func (a *App) sessionRequests(c *ui.Context, u sessionUsage) {
 		return
 	}
 	turns := a.allData().Turns
-	widths := []float32{90, 64, 64, 64, 60, 64, 64, 80}
+	widths := []float32{90, 64, 64, 64, 60, 64, 64, 86, 100}
 	cell := func(s string, i int, color ui.Color, tip string) {
 		e := ui.Text(c, s).Width(widths[i]).Shrink(0).FontSize(12).TextColor(color).NoWrap()
 		if i > 0 {
@@ -226,8 +236,14 @@ func (a *App) sessionRequests(c *ui.Context, u sessionUsage) {
 	}
 	ui.Column(c).Gap(0).Padding(4, 10).Radius(4).Background(ui.Hex("#131318")).Label(a.t("Requests", "请求明细")).Children(func() {
 		ui.Row(c).Gap(8).Padding(4, 0).BorderWidth(0, 0, 1, 0).BorderColor(ui.Hex("#242430")).Children(func() {
-			for i, h := range []string{a.t("Time", "时间"), a.t("New in", "新输入"), a.t("Cache rd", "缓存读"), a.t("Cache wr", "缓存写"), a.t("Out", "输出"), a.t("Hit rate", "命中率"), "TTFT", a.t("Speed", "速度")} {
-				cell(h, i, t.TextMuted, "")
+			for i, h := range []string{a.t("Time", "时间"), a.t("New in", "新输入"), a.t("Cache rd", "缓存读"), a.t("Cache wr", "缓存写"), a.t("Out", "输出"), a.t("Hit rate", "命中率"), "TTFT", a.t("Gen TPS", "生成 TPS"), a.t("End-to-end TPS", "端到端 TPS")} {
+				tip := ""
+				if i == 7 {
+					tip = a.t("Generation TPS: output tokens / (total response time - TTFT); excluding first-token latency", "生成 TPS：输出 token ÷（总响应耗时 - TTFT），不含首字延迟")
+				} else if i == 8 {
+					tip = a.t("End-to-end TPS: output tokens / total response time, including first-token latency", "端到端 TPS：输出 token ÷ 总响应耗时，含首字延迟")
+				}
+				cell(h, i, t.TextMuted, tip)
 			}
 		})
 		limit := max(a.sessionsUI.requestLimit, requestPage)
@@ -254,9 +270,14 @@ func (a *App) sessionRequests(c *ui.Context, u sessionUsage) {
 				if w, r := analytics.Decode(turn.OutputTokens, turn.TTFTMs, turn.TotalTimeMs); r == analytics.SpeedMeasured {
 					cell(fmt.Sprintf("%.0f tok/s", turn.OutputTokens*1000/w), 7, t.Text, "")
 				} else if fw, ok := analytics.Floor(turn.OutputTokens, turn.TotalTimeMs); ok {
-					cell(fmt.Sprintf("≥ %.0f tok/s", turn.OutputTokens*1000/fw), 7, t.TextMuted, a.t("includes wait for first token; actual speed is at least this", "含等待首 token，真实速度不低于此值"))
+					cell(fmt.Sprintf("≥ %.0f tok/s", turn.OutputTokens*1000/fw), 7, t.TextMuted, a.t("lower bound on generation TPS; total response time is used because TTFT is unavailable", "生成 TPS 下限；缺少 TTFT，使用总响应耗时估算"))
 				} else {
 					cell("—", 7, t.TextMuted, a.speedWhy(r))
+				}
+				if speed, ok := analytics.EndToEndTPS(turn.OutputTokens, turn.TotalTimeMs); ok {
+					cell(fmt.Sprintf("%.0f tok/s", speed), 8, t.Text, a.t("output tokens / total response time, including first-token latency", "输出 token ÷ 总响应耗时，含首字延迟"))
+				} else {
+					cell("—", 8, t.TextMuted, a.t("no output tokens or positive total response time", "没有输出 token 或有效的总响应耗时"))
 				}
 			})
 		}
