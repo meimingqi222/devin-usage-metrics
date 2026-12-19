@@ -24,7 +24,8 @@ in GitHub's pull-request refs. Removing it meant rewriting 199 commits.
   from a ref, every commit message and every author/committer identity.
 
 Rules cover private addresses, session/`auth1`/Windsurf/GitHub/AWS tokens,
-home directories and Devin account identifiers. `scripts/privacy_allowlist.txt`
+PEM private keys, common provider API keys (OpenAI, Google, Slack, Stripe)
+and JWTs, home directories and Devin account identifiers. `scripts/privacy_allowlist.txt`
 is the reviewed exception list (`file:`, `domain:`, `email:`, `home:`,
 `text:`); findings print masked, so a CI log never republishes the value it
 complains about. The token rule for session tokens needs 32 characters of

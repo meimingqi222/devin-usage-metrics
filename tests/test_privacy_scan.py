@@ -40,6 +40,22 @@ class FlagsPersonalData(unittest.TestCase):
     def test_unix_home(self):
         self.assertIn("home-dir", patterns("/home/someone/.config"))
 
+    def test_private_key_block(self):
+        self.assertIn("private-key", patterns("-----BEGIN " + "OPENSSH " + "PRIVATE KEY-----"))
+        self.assertIn("private-key", patterns("-----BEGIN RSA PRIVATE KEY-----"))
+
+    def test_provider_api_keys(self):
+        # Fixtures are assembled so this file never holds a key-shaped literal.
+        self.assertIn("openai-key", patterns('k = "sk-' + "proj-" + "AbCdEfGhIjKlMnOpQrStUv" + '"'))
+        self.assertIn("google-key", patterns('k = "AIza' + "SyD4iE2xVbNmLpQrStUvWxYz0123456789ab" + '"'))
+        self.assertIn("slack-token", patterns('k = "xox' + "b-" + "123456789012-abcdefghijkl" + '"'))
+        self.assertIn("stripe-key", patterns('k = "sk_' + "live_" + "4eC39HqLyjWDarjtT1zdp7dc" + '"'))
+
+    def test_jwt(self):
+        segment = "eyJ" + "hbGciOiJIUzI1NiJ9"
+        jwt = segment + "." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" + "." + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJVadQssw5c"
+        self.assertIn("jwt", patterns(f"token: {jwt}"))
+
     def test_provider_identity(self):
         self.assertIn("devin-identity", patterns("org_id: org-3f06a7bde6664a5a86ddfe90820123d6"))
 

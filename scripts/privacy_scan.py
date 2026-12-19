@@ -38,6 +38,17 @@ RULES = [
     ("github-token", "token", re.compile("(?:ghp|gho|ghs|ghu|github" + r"_pat)_[A-Za-z0-9_]{20,}")),
     ("aws-key", "token", re.compile(r"AKIA[0-9A-Z]{16}")),
     ("devin-identity", "token", re.compile(r"(?:org|account|user)-[0-9a-f]{24,}")),
+    # PEM private keys: the header alone marks the block as a credential.
+    ("private-key", "token", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----")),
+    # Common provider API keys and tokens. Prefixes are assembled from
+    # fragments so this file never contains a string that looks like the
+    # credential it hunts for.
+    ("openai-key", "token", re.compile("sk-" + r"(?:proj-|svcacct-|ant-)?[A-Za-z0-9_\-]{20,}")),
+    ("google-key", "token", re.compile("AIza" + r"[0-9A-Za-z_\-]{35}")),
+    ("slack-token", "token", re.compile("xox" + r"[baprs]-[0-9A-Za-z\-]{10,}")),
+    ("stripe-key", "token", re.compile("[sr]k_(?:live|test)_" + r"[0-9a-zA-Z]{16,}")),
+    # JWTs are three base64url segments; the eyJ head is the encoded '{"'.
+    ("jwt", "token", re.compile(r"eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}")),
 ]
 
 
