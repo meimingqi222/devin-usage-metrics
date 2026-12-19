@@ -34,6 +34,9 @@ func riverPilotPathForOS(goos, homeDir string, getenv func(string) string) strin
 		base = filepath.Join(homeDir, "Library", "Application Support")
 	} else if goos == "windows" {
 		base = getenv("LOCALAPPDATA")
+		if base == "" {
+			base = filepath.Join(homeDir, "AppData", "Local")
+		}
 	}
 	return filepath.Join(base, "river-pilot", "threads.sqlite")
 }
