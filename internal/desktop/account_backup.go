@@ -41,12 +41,18 @@ type accountSyncState struct {
 	// approved device has wrapped the master key to it yet. The accounts
 	// page shows the pairing code the user compares on the other device.
 	pairing                                   bool
+	confirming                                bool   // master key acquired but its fingerprint is not confirmed yet
+	rejectedMaster                            bool   // the user rejected a mismatched sync key code; kept until a key is confirmed
+	confirmFingerprint                        string // sync key code awaiting the user's match
 	key                                       string // current master key, held only in memory
+	prevKey                                   string // master key held before the last rotation, for one catch-up sync
 	keyPriv                                   []byte // this device's private key, held only in memory
 	devices                                   []syncclient.AccountDevice
 	ownPub                                    []byte
 	pendingOff                                bool
 	pendingDropUnreadable, pendingDropForeign bool
+	pendingReset                              bool   // reset account sync awaiting confirmation
+	pendingRejectMaster                       bool   // reject the unconfirmed master key awaiting confirmation
 	pendingRevoke                             string // device id awaiting revoke confirmation
 	approvePub                                []byte // pending device's key the user is asked to compare
 	approveID, approveName                    string
@@ -119,7 +125,7 @@ func (a *App) dropOwnAccountDevice() {
 		// The in-memory key is gone (fresh process): load the persisted one
 		// BEFORE forgetting it — generating a replacement here would delete
 		// nothing, since the enrollment object is keyed by the original key.
-		if loaded, err := syncclient.AccountDeviceKey(); err == nil {
+		if loaded, err := syncclient.LoadAccountDeviceKey(); err == nil {
 			priv = loaded
 		}
 	}
@@ -258,6 +264,8 @@ func (a *App) syncAccounts() {
 	}
 	generation := a.accountSync.generation
 	priv := a.accountSync.keyPriv
+	heldKey := a.accountSync.key
+	prevKey := a.accountSync.prevKey
 	ctx, cancel := context.WithTimeout(a.ctx, syncDeadline)
 	a.accountSync.cancel = cancel
 	a.accountSync.message, a.accountSync.detail, a.accountSync.failed = "", "", false
@@ -292,6 +300,28 @@ func (a *App) syncAccounts() {
 				a.accountSync.cancel = nil
 				a.accountSync.keyPriv, a.accountSync.ownPub = priv, ownPublicKey(priv)
 				a.accountSync.pairing = true
+				a.accountSync.confirming, a.accountSync.confirmFingerprint = false, ""
+				a.accountSync.key = ""
+				a.accountSync.devices = acquired.Devices
+				if a.accountSync.dirty {
+					a.syncAccounts()
+				}
+			}
+		}
+		if err == nil && acquired.Confirm {
+			// The master key is not pinned locally: the user must match the
+			// sync key code on another synced device before this device
+			// seals or uploads anything under it.
+			return func() {
+				if generation != a.accountSync.generation {
+					return
+				}
+				a.accountSync.cancel = nil
+				a.accountSync.keyPriv, a.accountSync.ownPub = priv, ownPublicKey(priv)
+				a.accountSync.pairing = false
+				a.accountSync.confirming = true
+				a.accountSync.rejectedMaster = false
+				a.accountSync.confirmFingerprint = acquired.Fingerprint
 				a.accountSync.key = ""
 				a.accountSync.devices = acquired.Devices
 				if a.accountSync.dirty {
@@ -304,9 +334,16 @@ func (a *App) syncAccounts() {
 		if err == nil {
 			key = acquired.Key
 		}
+		prev := prevKey
+		if prev == "" && heldKey != "" && key != "" && key != heldKey {
+			// The master key rotated underneath this device — another device
+			// revoked one — so snapshots still sealed with the held key must
+			// open on this catch-up sync.
+			prev = heldKey
+		}
 		var result syncclient.AccountSyncResult
 		if err == nil {
-			result, err = syncclient.SyncAccounts(ctx, a.accountStore, key, scope, "")
+			result, err = syncclient.SyncAccounts(ctx, a.accountStore, key, scope, prev)
 		}
 		return func() {
 			if generation != a.accountSync.generation {
@@ -343,6 +380,8 @@ func (a *App) syncAccounts() {
 				a.accountSync.devices = devices
 				a.accountSync.lastAt, a.accountSync.result = time.Now(), result
 				a.accountSync.detail = ""
+				a.accountSync.prevKey = ""
+				a.accountSync.rejectedMaster = false
 				// Snapshots this master key cannot open while other devices
 				// are enrolled almost always predate pairing: they are sealed
 				// with the retired user password. Offer the one-time import.
@@ -434,7 +473,77 @@ func (a *App) approvePendingDevice() {
 				a.accountSync.message, a.accountSync.detail, a.accountSync.failed = a.accountBackupError(err), a.accountBackupErrorDetail(err), true
 				return
 			}
-			a.accountSync.message = a.t("Device approved. It picks up synced accounts on its next sync.", "已确认新设备，它下次同步时会获取账号。")
+			// The new device must match this sync key code on its own screen
+			// before it trusts the master key it was just wrapped.
+			a.accountSync.message = fmt.Sprintf(a.t("Device approved. On the new device, check that the sync key code is %s.", "已确认新设备。请在新设备上核对同步密钥码 %s。"), syncclient.AccountMasterFingerprint(key))
+			a.accountSync.failed = false
+			a.syncAccounts()
+		}
+	})
+}
+
+// confirmAccountMaster pins the master key the user just matched against
+// another synced device, then resumes syncing under it.
+func (a *App) confirmAccountMaster() {
+	if a.busy["account-confirm"] || !a.accountSync.confirming || a.accountSync.confirmFingerprint == "" {
+		return
+	}
+	priv, fingerprint, generation := a.accountSync.keyPriv, a.accountSync.confirmFingerprint, a.accountSync.generation
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.work("account-confirm", func() func() {
+		if len(priv) == 0 {
+			priv, _ = syncclient.LoadAccountDeviceKey()
+		}
+		acquired, err := syncclient.ConfirmAccountMaster(ctx, priv, fingerprint)
+		return func() {
+			if generation != a.accountSync.generation {
+				return
+			}
+			if err != nil {
+				a.accountSync.message, a.accountSync.detail, a.accountSync.failed = a.accountBackupError(err), a.accountBackupErrorDetail(err), true
+				return
+			}
+			a.accountSync.confirming, a.accountSync.confirmFingerprint = false, ""
+			a.accountSync.rejectedMaster = false
+			a.accountSync.key = acquired.Key
+			a.accountSync.failed = false
+			a.syncAccounts()
+		}
+	})
+}
+
+// rejectAccountMaster withdraws this device's enrollment after the user saw
+// a mismatched sync key code: the suspect master is dropped and the device
+// returns to pending so nothing sealed under it is uploaded.
+func (a *App) rejectAccountMaster() {
+	if a.busy["account-reject-master"] || !a.accountSync.confirming {
+		return
+	}
+	priv, generation := a.accountSync.keyPriv, a.accountSync.generation
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.work("account-reject-master", func() func() {
+		if len(priv) == 0 {
+			priv, _ = syncclient.LoadAccountDeviceKey()
+		}
+		err := syncclient.RejectAccountMaster(ctx, priv)
+		return func() {
+			if generation != a.accountSync.generation {
+				return
+			}
+			if err != nil {
+				a.accountSync.message, a.accountSync.detail, a.accountSync.failed = a.accountBackupError(err), a.accountBackupErrorDetail(err), true
+				return
+			}
+			a.accountSync.confirming, a.accountSync.confirmFingerprint, a.accountSync.key = false, "", ""
+			// syncAccounts clears message on start; the flag keeps the reason
+			// visible in the pairing status until a key is confirmed.
+			a.accountSync.rejectedMaster = true
 			a.accountSync.failed = false
 			a.syncAccounts()
 		}
@@ -448,13 +557,20 @@ func (a *App) revokeAccountDevice(id string) {
 	if a.busy["account-revoke"] || a.accountSync.key == "" {
 		return
 	}
-	key, generation := a.accountSync.key, a.accountSync.generation
+	key, priv, generation := a.accountSync.key, a.accountSync.keyPriv, a.accountSync.generation
 	ctx := a.ctx
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	a.work("account-revoke", func() func() {
-		next, err := syncclient.RevokeAccountDevice(ctx, key, id)
+		if len(priv) == 0 {
+			priv, _ = syncclient.LoadAccountDeviceKey()
+		}
+		ownID := ""
+		if pub := ownPublicKey(priv); len(pub) > 0 {
+			ownID = syncclient.AccountDeviceID(pub)
+		}
+		next, err := syncclient.RevokeAccountDevice(ctx, key, id, ownID)
 		return func() {
 			if generation != a.accountSync.generation {
 				return
@@ -463,8 +579,47 @@ func (a *App) revokeAccountDevice(id string) {
 				a.accountSync.message, a.accountSync.detail, a.accountSync.failed = a.accountBackupError(err), a.accountBackupErrorDetail(err), true
 				return
 			}
+			// Cloud snapshots are still sealed with the outgoing key until the
+			// next sync reseals them: keep it for exactly that catch-up.
+			a.accountSync.prevKey = key
 			a.accountSync.key = next
 			a.accountSync.message = a.t("Device removed and keys rotated.", "设备已移除，密钥已轮换。")
+			a.accountSync.failed = false
+			a.syncAccounts()
+		}
+	})
+}
+
+// resetAccountSync is the escape hatch for a tenant whose only approved
+// device is gone: every device would wait for an approval that can never
+// come. It deletes all enrollment objects and cloud snapshots server-side,
+// then this device founds a fresh sync on the next cycle. Locally saved
+// accounts are untouched.
+func (a *App) resetAccountSync() {
+	if a.busy["account-reset"] {
+		return
+	}
+	generation := a.accountSync.generation
+	ctx := a.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	a.work("account-reset", func() func() {
+		removed, err := syncclient.ResetAccountSync(ctx)
+		return func() {
+			if generation != a.accountSync.generation {
+				return
+			}
+			if err != nil {
+				a.accountSync.message, a.accountSync.detail, a.accountSync.failed = a.accountBackupError(err), a.accountBackupErrorDetail(err), true
+				return
+			}
+			a.accountSync.key, a.accountSync.prevKey = "", ""
+			a.accountSync.rejectedMaster = false
+			a.accountSync.pairing, a.accountSync.confirming, a.accountSync.confirmFingerprint = false, false, ""
+			a.accountSync.pendingRejectMaster = false
+			a.accountSync.devices = nil
+			a.accountSync.message = fmt.Sprintf(a.t("Account sync reset; %d cloud object(s) removed. This device starts over.", "账号同步已重置，已删除 %d 个云端对象；本设备将重新开始同步。"), removed)
 			a.accountSync.failed = false
 			a.syncAccounts()
 		}
@@ -609,6 +764,8 @@ type accountSyncStatus struct {
 	enabled                       bool
 	syncing, restoring, preparing bool
 	pairing                       bool // enabled, waiting for another device to approve this one
+	confirming                    bool // enabled, master key acquired but its fingerprint is not confirmed yet
+	rejected                      bool // pairing again after the user rejected a mismatched sync key code
 	migration                     bool // legacy password-sealed snapshots still unread
 	failed                        bool
 	message, detail               string // failure or notice text overriding the default status
@@ -619,11 +776,13 @@ type accountSyncStatus struct {
 func (a *App) accountSyncStatus() accountSyncStatus {
 	cfg := syncclient.ReadAccountSyncConfig()
 	s := accountSyncStatus{
-		enabled:   cfg.Enabled,
-		pairing:   cfg.Enabled && a.accountSync.pairing,
-		migration: cfg.Enabled && a.accountSync.migration,
-		lastAt:    a.accountSync.lastAt,
-		result:    a.accountSync.result,
+		enabled:    cfg.Enabled,
+		pairing:    cfg.Enabled && a.accountSync.pairing,
+		confirming: cfg.Enabled && a.accountSync.confirming,
+		rejected:   cfg.Enabled && a.accountSync.rejectedMaster,
+		migration:  cfg.Enabled && a.accountSync.migration,
+		lastAt:     a.accountSync.lastAt,
+		result:     a.accountSync.result,
 	}
 	switch {
 	case !cfg.Enabled:
@@ -772,6 +931,10 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 			status = a.t("Preparing account sync…", "正在准备同步账号…")
 		case st.failed:
 			status = st.message
+		case st.confirming:
+			status = a.t("Check the sync key code: open the accounts page on any synced device and confirm only if both match.", "请核对同步密钥码：在任一已同步设备的账号页查看，两边一致后再确认。")
+		case st.pairing && st.rejected:
+			status = a.t("Sync key code did not match; this device left pairing and will not upload accounts. Check the sync service, then pair again.", "同步密钥码不一致：本设备已退出配对且不会上传账号。请检查同步服务后重新配对。")
 		case st.pairing:
 			status = a.t("This device is waiting for approval. Open the accounts page on one of your other devices and confirm it.", "本设备正在等待确认：在其他任一已同步设备上打开账号页批准它。")
 		case st.message != "":
@@ -788,7 +951,7 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 		color := c.Theme().TextMuted
 		if st.failed {
 			color = quotaRose
-		} else if st.pairing || st.migration {
+		} else if st.pairing || st.confirming || st.migration {
 			color = quotaAmber
 		} else if st.enabled && !st.lastAt.IsZero() && (len(st.result.Skipped) > 0 || st.result.V2Unsupported) {
 			color = quotaAmber
@@ -851,6 +1014,26 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, a.t("Pairing code for this device:", "本设备配对码：")).FontSize(10.5).TextColor(c.Theme().TextMuted)
 				ui.Text(c, own.Fingerprint()).FontSize(11).FontWeight(600).TextColor(quotaAmber)
+				ui.Spacer(c)
+				if accountButton(c, a.t("Reset account sync", "重置账号同步"), false).Disabled(a.busy["account-reset"]).Clicked() {
+					a.accountSync.pendingReset = true
+				}
+			})
+		}
+		// Master key fingerprint awaiting the user's out-of-band match: the
+		// code must equal the one on any already-synced device before this
+		// device seals or uploads anything.
+		if st.confirming {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.t("Sync key code:", "同步密钥码：")).FontSize(10.5).TextColor(c.Theme().TextMuted)
+				ui.Text(c, a.accountSync.confirmFingerprint).FontSize(11).FontWeight(600).TextColor(quotaAmber)
+				ui.Spacer(c)
+				if accountButton(c, a.t("They match, start syncing", "一致，开始同步"), true).Disabled(a.busy["account-confirm"]).Clicked() {
+					a.confirmAccountMaster()
+				}
+				if accountButton(c, a.t("They don't match", "不一致"), false).Disabled(a.busy["account-reject-master"]).Clicked() {
+					a.accountSync.pendingRejectMaster = true
+				}
 			})
 		}
 		// Legacy migration: password-sealed snapshots survived the upgrade.
@@ -899,6 +1082,11 @@ func (a *App) accountDeviceList(c *ui.Context) {
 		return
 	}
 	ui.Text(c, a.t("Paired devices", "已配对的设备")).FontSize(10.5).FontWeight(600).TextColor(c.Theme().TextMuted)
+	if a.accountSync.key != "" {
+		// Every approved device shows the same code: a new device compares
+		// it against its own screen before trusting the wrapped master key.
+		ui.Text(c, a.t("Sync key code: ", "同步密钥码：")+syncclient.AccountMasterFingerprint(a.accountSync.key)).FontSize(10.5).TextColor(c.Theme().TextMuted)
+	}
 	ownID := ""
 	if len(a.accountSync.ownPub) > 0 {
 		own := syncclient.AccountDevice{Version: 1, PublicKey: a.accountSync.ownPub, Created: 1}
@@ -934,7 +1122,7 @@ func (a *App) accountDeviceList(c *ui.Context) {
 					if accountButton(c, a.t("Approve", "确认"), false).Disabled(a.busy["account-approve"] || a.accountSync.key == "").Clicked() {
 						a.accountSync.approveID, a.accountSync.approvePub, a.accountSync.approveName = device.ID(), append([]byte(nil), device.PublicKey...), name
 					}
-				} else if accountButton(c, a.t("Remove", "移除"), false).Disabled(a.busy["account-revoke"]).Clicked() {
+				} else if accountButton(c, a.t("Remove", "移除"), false).Disabled(a.busy["account-revoke"] || a.accountSync.key == "").Clicked() {
 					a.accountSync.pendingRevoke = device.ID()
 				}
 			}

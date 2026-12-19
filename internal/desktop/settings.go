@@ -38,6 +38,8 @@ func (a *App) cancelSettings() {
 	a.accountSync.pendingOff = false
 	a.accountSync.pendingDropUnreadable = false
 	a.accountSync.pendingDropForeign = false
+	a.accountSync.pendingReset = false
+	a.accountSync.pendingRejectMaster = false
 }
 
 func (a *App) saveSettings() bool {
@@ -171,6 +173,18 @@ func (a *App) accountSyncConfirms(c *ui.Context) {
 		text := a.t("Remove other devices' encrypted snapshots from the server? Those devices re-upload on their next sync. This device's snapshot and saved accounts stay.", "从服务器移除其他设备的加密快照？那些设备下次同步时会重新上传。本机快照和已保存账号不受影响。")
 		if dangerConfirm(c, &a.accountSync.pendingDropForeign, a.t("Remove other devices' snapshots", "移除其他设备的快照"), text, a.t("Cancel", "取消"), a.t("Remove", "移除")) == 1 {
 			a.dropForeignAccountSnapshots()
+		}
+	}
+	if a.accountSync.pendingReset {
+		text := a.t("Only use this when no other synced device can approve this one. It deletes every paired device and cloud account snapshot; this device starts syncing over and other devices must pair again. Accounts saved on this device are not affected.", "仅在没有其他已同步设备可以确认本设备时使用。将删除所有已配对设备和云端账号快照，本设备重新开始同步；其他设备需要重新配对。本机保存的账号不受影响。")
+		if dangerConfirm(c, &a.accountSync.pendingReset, a.t("Reset account sync", "重置账号同步"), text, a.t("Cancel", "取消"), a.t("Reset", "重置")) == 1 {
+			a.resetAccountSync()
+		}
+	}
+	if a.accountSync.pendingRejectMaster {
+		text := a.t("A mismatched sync key code means the sync service may have been tampered with. This device leaves pairing and will not upload any accounts; check the sync service, then pair again.", "同步密钥码不一致说明同步服务可能被篡改。本设备将退出配对且不会上传任何账号，请检查同步服务后重新配对。")
+		if dangerConfirm(c, &a.accountSync.pendingRejectMaster, a.t("Reject sync key", "拒绝同步密钥"), text, a.t("Cancel", "取消"), a.t("Reject", "拒绝")) == 1 {
+			a.rejectAccountMaster()
 		}
 	}
 }

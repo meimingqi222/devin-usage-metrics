@@ -27,7 +27,7 @@ import (
 func settleAccountSync(t *testing.T, a *App) {
 	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
-	for a.busy["account-sync"] || a.busy["account-prune"] || a.busy["account-drop-own"] || a.busy["account-approve"] || a.busy["account-revoke"] {
+	for a.busy["account-sync"] || a.busy["account-prune"] || a.busy["account-drop-own"] || a.busy["account-approve"] || a.busy["account-revoke"] || a.busy["account-reset"] || a.busy["account-confirm"] || a.busy["account-reject-master"] {
 		a.drain()
 		if time.Now().After(deadline) {
 			t.Fatal("account sync worker did not finish")
@@ -481,10 +481,18 @@ func TestTwoDevicesPairEndToEnd(t *testing.T) {
 	a.approvePendingDevice()
 	settleAccountSync(t, a)
 
-	// The foreign device now unwraps the SAME master key.
+	// The foreign device now unwraps the SAME master key — after matching
+	// the sync key code the approver's screen shows.
 	got, err := syncclient.AcquireAccountKey(context.Background(), foreign)
-	if err != nil || got.Pairing || got.Key != key {
-		t.Fatalf("foreign device key mismatch: pairing=%v err=%v same=%v", got.Pairing, err, got.Key == key)
+	if err != nil || got.Pairing || got.Key != "" || !got.Confirm {
+		t.Fatalf("foreign device got the key without confirmation: pairing=%v confirm=%v err=%v", got.Pairing, got.Confirm, err)
+	}
+	if got.Fingerprint != syncclient.AccountMasterFingerprint(key) {
+		t.Fatalf("foreign device fingerprint mismatch: %q want %q", got.Fingerprint, syncclient.AccountMasterFingerprint(key))
+	}
+	got, err = syncclient.ConfirmAccountMaster(context.Background(), foreign, got.Fingerprint)
+	if err != nil || got.Key != key {
+		t.Fatalf("foreign device key mismatch after confirmation: pairing=%v err=%v same=%v", got.Pairing, err, got.Key == key)
 	}
 
 	// Revoking the foreign device rotates the key: the old unwrap fails for
@@ -507,6 +515,16 @@ func TestTwoDevicesPairEndToEnd(t *testing.T) {
 	settleAccountSync(t, a)
 	if a.accountSync.key == "" || a.accountSync.key == key {
 		t.Fatal("revocation did not rotate the master key")
+	}
+	// The catch-up sync opens the still-old-sealed snapshots through prevKey
+	// and reseals them under the rotated key: no migration deadlock.
+	if a.accountSync.migration || a.accountSync.failed || a.accountSync.prevKey != "" {
+		t.Fatalf("post-revoke sync did not converge: migration=%v failed=%v prevKey=%v msg=%q", a.accountSync.migration, a.accountSync.failed, a.accountSync.prevKey != "", a.accountSync.message)
+	}
+	a.syncAccounts()
+	settleAccountSync(t, a)
+	if a.accountSync.migration || a.accountSync.failed || a.accountSync.prevKey != "" {
+		t.Fatalf("follow-up sync did not converge: migration=%v failed=%v prevKey=%v msg=%q", a.accountSync.migration, a.accountSync.failed, a.accountSync.prevKey != "", a.accountSync.message)
 	}
 	after, err := syncclient.AcquireAccountKey(context.Background(), foreign)
 	if err != nil {
@@ -597,5 +615,258 @@ func TestLegacyOnlyCloudOffersMigration(t *testing.T) {
 	settleAccountSync(t, a)
 	if a.accountSync.failed || a.accountSync.migration || a.accountSync.lastAt.IsZero() {
 		t.Fatalf("dropping legacy snapshots did not unblock sync: failed=%v migration=%v msg=%q", a.accountSync.failed, a.accountSync.migration, a.accountSync.message)
+	}
+}
+
+// TestStuckPairingResetFoundsAgain covers the escape hatch for a tenant whose
+// only approved device is gone: the local device waits for an approval that
+// can never come, so resetting account sync deletes the stale enrollment and
+// lets this device found a fresh sync.
+func TestStuckPairingResetFoundsAgain(t *testing.T) {
+	a := fixture(t)
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/auth/github/token" {
+			fmt.Fprintf(w, `{"sync_token":"fixture-token","login":"fixture-user","expires_at":%d}`, time.Now().Add(time.Hour).Unix())
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/capabilities":
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1,"account_devices":1}`)
+		case r.URL.Path == "/v1/objects":
+			names := []string{}
+			for name := range objects {
+				names = append(names, name)
+			}
+			_ = json.NewEncoder(w).Encode(names)
+		case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/objects/")
+			if r.Method == "PUT" {
+				objects[name], _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			} else if r.Method == "DELETE" {
+				delete(objects, name)
+				w.WriteHeader(http.StatusNoContent)
+			} else if raw, ok := objects[name]; ok {
+				_, _ = w.Write(raw)
+			} else {
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer ts.Close()
+	if err := syncclient.SaveConfig(syncclient.Config{Enabled: true, APIURL: ts.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncclient.CompleteLogin(context.Background(), ts.URL, syncclient.Authorization{DeviceCode: "fixture", ExpiresIn: 60}); err != nil {
+		t.Fatal(err)
+	}
+	// A foreign device is the tenant's only approved device.
+	foreign, err := syncclient.GenerateAccountDeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := syncclient.AcquireAccountKey(context.Background(), foreign)
+	if err != nil || found.Pairing || found.Key == "" {
+		t.Fatalf("foreign device did not found the sync: %+v %v", found, err)
+	}
+	// The local device can only wait: nobody approved is left to approve it.
+	a.openAccountBackup("sync")
+	a.runAccountBackup()
+	settleAccountSync(t, a)
+	if !a.accountSync.pairing || a.accountSync.key != "" {
+		t.Fatalf("local device is not stuck pairing: pairing=%v hasKey=%v", a.accountSync.pairing, a.accountSync.key != "")
+	}
+	// The reset action the confirmation dialog calls.
+	a.resetAccountSync()
+	settleAccountSync(t, a)
+	if a.accountSync.key == "" || a.accountSync.pairing || a.accountSync.failed {
+		t.Fatalf("reset did not found a fresh sync: hasKey=%v pairing=%v failed=%v msg=%q", a.accountSync.key != "", a.accountSync.pairing, a.accountSync.failed, a.accountSync.message)
+	}
+}
+
+// accountSyncCloud is the in-memory sync server the pairing tests share. The
+// returned counter reports how many account snapshot objects exist — proof
+// that a device actually ran SyncAccounts.
+func accountSyncCloud(t *testing.T) (*httptest.Server, func() int) {
+	t.Helper()
+	var mu sync.Mutex
+	objects := map[string][]byte{}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/auth/github/token" {
+			fmt.Fprintf(w, `{"sync_token":"fixture-token","login":"fixture-user","expires_at":%d}`, time.Now().Add(time.Hour).Unix())
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.URL.Path == "/v1/capabilities":
+			io.WriteString(w, `{"account_backups":1,"account_backups_v2":1,"account_devices":1}`)
+		case r.URL.Path == "/v1/objects":
+			names := []string{}
+			for name := range objects {
+				names = append(names, name)
+			}
+			_ = json.NewEncoder(w).Encode(names)
+		case strings.HasPrefix(r.URL.Path, "/v1/objects/"):
+			name := strings.TrimPrefix(r.URL.Path, "/v1/objects/")
+			if r.Method == "PUT" {
+				objects[name], _ = io.ReadAll(r.Body)
+				w.WriteHeader(http.StatusNoContent)
+			} else if r.Method == "DELETE" {
+				delete(objects, name)
+				w.WriteHeader(http.StatusNoContent)
+			} else if raw, ok := objects[name]; ok {
+				_, _ = w.Write(raw)
+			} else {
+				http.NotFound(w, r)
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ts.Close)
+	return ts, func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		n := 0
+		for name := range objects {
+			if strings.HasPrefix(name, "accounts-v1-") || strings.HasPrefix(name, "accounts-v2-") {
+				n++
+			}
+		}
+		return n
+	}
+}
+
+func signInAccountSync(t *testing.T, ts *httptest.Server) {
+	t.Helper()
+	if err := syncclient.SaveConfig(syncclient.Config{Enabled: true, APIURL: ts.URL}); err != nil {
+		t.Fatal(err)
+	}
+	if err := syncclient.CompleteLogin(context.Background(), ts.URL, syncclient.Authorization{DeviceCode: "fixture", ExpiresIn: 60}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// approveLocalPendingDevice finds this device's pending enrollment in the
+// sync state and approves it with the founder's master key.
+func approveLocalPendingDevice(t *testing.T, a *App, master string) {
+	t.Helper()
+	var pendingDevice *syncclient.AccountDevice
+	for i := range a.accountSync.devices {
+		if a.accountSync.devices[i].Wrapped == nil {
+			pendingDevice = &a.accountSync.devices[i]
+		}
+	}
+	if pendingDevice == nil {
+		t.Fatal("local pending device is not listed")
+	}
+	if err := syncclient.ApproveAccountDevice(context.Background(), master, pendingDevice.ID(), pendingDevice.PublicKey); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestNewDeviceConfirmsSyncKeyCode walks a freshly approved device through
+// the fingerprint gate: it unwraps the master key but cannot use it — and
+// uploads nothing — until the user matches the sync key code.
+func TestNewDeviceConfirmsSyncKeyCode(t *testing.T) {
+	a := fixture(t)
+	ts, snapshots := accountSyncCloud(t)
+	signInAccountSync(t, ts)
+
+	// A foreign device founds the tenant and holds the master key.
+	foreign, err := syncclient.GenerateAccountDeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := syncclient.AcquireAccountKey(context.Background(), foreign)
+	if err != nil || found.Key == "" || found.Confirm {
+		t.Fatalf("foreign device did not found the sync: %+v %v", found, err)
+	}
+
+	// The local device enables sync: it enrolls pending and waits.
+	a.openAccountBackup("sync")
+	a.runAccountBackup()
+	settleAccountSync(t, a)
+	if !a.accountSync.pairing || a.accountSync.key != "" {
+		t.Fatalf("local device is not pending: pairing=%v hasKey=%v", a.accountSync.pairing, a.accountSync.key != "")
+	}
+
+	// The approved foreign device approves the local pending object.
+	approveLocalPendingDevice(t, a, found.Key)
+
+	// The next sync unwraps the master but stops at the fingerprint gate:
+	// no key is held and nothing is uploaded.
+	a.syncAccounts()
+	settleAccountSync(t, a)
+	if !a.accountSync.confirming || a.accountSync.key != "" || a.accountSync.pairing {
+		t.Fatalf("local device did not stop at fingerprint confirmation: confirming=%v hasKey=%v pairing=%v", a.accountSync.confirming, a.accountSync.key != "", a.accountSync.pairing)
+	}
+	if a.accountSync.confirmFingerprint != syncclient.AccountMasterFingerprint(found.Key) {
+		t.Fatalf("confirmation fingerprint mismatch: %q", a.accountSync.confirmFingerprint)
+	}
+	if got := snapshots(); got != 0 {
+		t.Fatalf("snapshots uploaded before fingerprint confirmation: %d", got)
+	}
+
+	a.confirmAccountMaster()
+	settleAccountSync(t, a)
+	if a.accountSync.key == "" || a.accountSync.confirming || a.accountSync.failed {
+		t.Fatalf("confirmation did not resume syncing: hasKey=%v confirming=%v failed=%v msg=%q", a.accountSync.key != "", a.accountSync.confirming, a.accountSync.failed, a.accountSync.message)
+	}
+	if got := snapshots(); got == 0 {
+		t.Fatal("confirmed device did not upload its snapshot")
+	}
+}
+
+// TestMismatchedSyncKeyCodeRejects covers the other side of the gate: when
+// the codes do not match, the device withdraws to pending and uploads
+// nothing sealed under the suspect master.
+func TestMismatchedSyncKeyCodeRejects(t *testing.T) {
+	a := fixture(t)
+	ts, snapshots := accountSyncCloud(t)
+	signInAccountSync(t, ts)
+
+	foreign, err := syncclient.GenerateAccountDeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := syncclient.AcquireAccountKey(context.Background(), foreign)
+	if err != nil || found.Key == "" {
+		t.Fatalf("foreign device did not found the sync: %+v %v", found, err)
+	}
+	a.openAccountBackup("sync")
+	a.runAccountBackup()
+	settleAccountSync(t, a)
+	if !a.accountSync.pairing {
+		t.Fatalf("local device is not pending: %+v", a.accountSync)
+	}
+	approveLocalPendingDevice(t, a, found.Key)
+	a.syncAccounts()
+	settleAccountSync(t, a)
+	if !a.accountSync.confirming || a.accountSync.key != "" {
+		t.Fatalf("local device did not stop at fingerprint confirmation: %+v", a.accountSync)
+	}
+
+	// The reject action the confirmation dialog calls.
+	a.rejectAccountMaster()
+	settleAccountSync(t, a)
+	if !a.accountSync.pairing || a.accountSync.key != "" || a.accountSync.confirming {
+		t.Fatalf("rejected device did not return to pairing: pairing=%v hasKey=%v confirming=%v msg=%q", a.accountSync.pairing, a.accountSync.key != "", a.accountSync.confirming, a.accountSync.message)
+	}
+	if got := snapshots(); got != 0 {
+		t.Fatalf("rejected device uploaded snapshots: %d", got)
+	}
+	// The reason survives the follow-up sync that clears transient messages.
+	a.syncAccounts()
+	settleAccountSync(t, a)
+	if st := a.accountSyncStatus(); !st.pairing || !st.rejected {
+		t.Fatalf("rejection reason lost after sync: pairing=%v rejected=%v", st.pairing, st.rejected)
 	}
 }

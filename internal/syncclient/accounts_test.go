@@ -344,6 +344,64 @@ func TestSyncAccountsPasswordRotation(t *testing.T) {
 	}
 }
 
+// TestSyncAccountsWrongPasswordReportsUnreadable pins that the
+// ErrBackupPassword result still carries the unreadable-device count: the
+// desktop surfaces it as the legacy-migration offer.
+func TestSyncAccountsWrongPasswordReportsUnreadable(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	first, scope := accountSyncDevice(t, ts.URL, "device-one")
+	addSyncAccount(t, first, "first@example.test", "private-first-token")
+	if _, err := SyncAccounts(context.Background(), first, accountTestPassword, scope, ""); err != nil {
+		t.Fatal(err)
+	}
+	second, scope := accountSyncDevice(t, ts.URL, "device-two")
+	addSyncAccount(t, second, "second@example.test", "private-second-token")
+	if _, err := SyncAccounts(context.Background(), second, accountTestPassword, scope, ""); err != nil {
+		t.Fatal(err)
+	}
+	// The environment still points at the second device's config dir.
+	result, err := SyncAccounts(context.Background(), second, accountOtherKey, scope, "")
+	if !errors.Is(err, accounts.ErrBackupPassword) {
+		t.Fatalf("wrong password: %v", err)
+	}
+	if result.Unreadable != 2 {
+		t.Fatalf("unreadable=%d, want 2", result.Unreadable)
+	}
+}
+
+// TestSyncAccountsOwnStaleSnapshotIsNotUnreadable pins that this device's
+// own previous snapshot — overwritten later in the same cycle — does not
+// count as unreadable while another device's data comes through.
+func TestSyncAccountsOwnStaleSnapshotIsNotUnreadable(t *testing.T) {
+	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
+	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))
+	defer ts.Close()
+	store, scope := accountSyncDevice(t, ts.URL, "device-one")
+	addSyncAccount(t, store, "stale-own@example.test", "private-stale-token")
+	if _, err := SyncAccounts(context.Background(), store, accountTestPassword, scope, ""); err != nil {
+		t.Fatal(err)
+	}
+	// A foreign device snapshot sealed with a different key.
+	foreignRaw, err := accounts.SealBackup(accounts.Backup{Version: 1, Entries: []accounts.BackupEntry{{Provider: "claude", Name: "foreign@example.test", ModifiedAt: time.Now().UnixNano(), Credential: map[string]any{"claudeAiOauth": map[string]any{"emailAddress": "foreign@example.test", "accessToken": "private-foreign-token"}}}}}, accountOtherKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cloud.mu.Lock()
+	cloud.objects[accountV1Prefix+strings.Repeat("f", 64)+".json"] = foreignRaw
+	cloud.mu.Unlock()
+	// This device syncs with the foreign key: its own snapshot, still sealed
+	// with the old key, is unreadable but is resealed this same cycle.
+	result, err := SyncAccounts(context.Background(), store, accountOtherKey, scope, "")
+	if err != nil {
+		t.Fatalf("sync with a readable foreign snapshot failed: %v", err)
+	}
+	if result.Unreadable != 0 {
+		t.Fatalf("own stale snapshot counted as unreadable: %d", result.Unreadable)
+	}
+}
+
 func TestDeleteOwnAccountSnapshotAndUnreadable(t *testing.T) {
 	cloud := &accountServerFixture{objects: map[string][]byte{}, capable: true}
 	ts := httptest.NewServer(http.HandlerFunc(cloud.serve))

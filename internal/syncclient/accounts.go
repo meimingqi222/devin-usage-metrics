@@ -181,6 +181,8 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 	var remoteBackups []accounts.Backup
 	unreadable := 0
 	readable := 0
+	ownUnreadable := false
+	ownDigest := hash([]byte(id))
 	digests := make([]string, 0, len(devices))
 	for digest := range devices {
 		digests = append(digests, digest)
@@ -214,14 +216,23 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 			// change the password. Skip it and report the count; the guard below
 			// still rejects an outright wrong password before publishing anything.
 			unreadable++
+			if digest == ownDigest {
+				ownUnreadable = true
+			}
 		}
 	}
+	if ownUnreadable && readable > 0 {
+		// This device's own previous snapshot is resealed under the current
+		// key later in this same cycle, so it is not unreadable in any
+		// actionable sense while another device's data came through.
+		unreadable--
+	}
+	result.Unreadable = unreadable
 	if len(devices) > 0 && readable == 0 {
 		// Nothing unlocked, including our own previous snapshot: the entered
 		// password is simply wrong. Never publish or import in that case.
 		return result, accounts.ErrBackupPassword
 	}
-	result.Unreadable = unreadable
 	if err = ctx.Err(); err != nil {
 		return
 	}
@@ -261,7 +272,7 @@ func SyncAccounts(ctx context.Context, store *accounts.Store, password, scope, p
 	if !store.Enabled() {
 		return result, accounts.ErrDisabled
 	}
-	digest := hash([]byte(id))
+	digest := ownDigest
 	legacyComplete := reflect.DeepEqual(legacy, merged)
 	uploads := []struct {
 		prefix string
