@@ -26,6 +26,16 @@ func DiagnosticErrorCode(err error) string {
 		return "saved_sign_in_unavailable"
 	case "the saved sign-in belongs to a different account; sign in again":
 		return "saved_identity_mismatch"
+	case errSignInExpired.Error():
+		return "saved_sign_in_expired"
+	case errCodexToolMissing.Error():
+		return "codex_tool_missing"
+	case errCodexServiceRestart.Error():
+		return "codex_service_restart_failed"
+	case errCodexStarted.Error():
+		return "codex_started_after_confirm"
+	case errCodexReopen.Error():
+		return "codex_app_reopen_failed"
 	case "this saved copy holds the current account's sign-in; sign in again to refresh it":
 		return "saved_copy_conflict"
 	case "the live sign-in changed while switching; try again":

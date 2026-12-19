@@ -93,6 +93,10 @@ type Store struct {
 	// suspect holds provider/ID keys of records that carry the live
 	// sign-in's tokens under another account's name; they cannot switch.
 	suspect map[string]bool
+	// expired holds provider/ID keys of Codex records whose saved refresh
+	// token the issuer refused, with that token's hash; they cannot sign
+	// Codex in until the copy changes.
+	expired map[string]string
 	// enabled mirrors data.Enabled once loaded, so the UI thread can read
 	// it every frame without waiting on a refresh or switch holding mu.
 	enabled, enabledReady atomic.Bool
@@ -109,7 +113,7 @@ func (s *Store) Reconciled() bool { return s.reconciled.Load() }
 // Open returns a store rooted at the app config directory.
 func Open() *Store {
 	d, _ := os.UserConfigDir()
-	return &Store{dir: filepath.Join(d, "devin-usage-metrics"), active: map[string]string{}, suspect: map[string]bool{}}
+	return &Store{dir: filepath.Join(d, "devin-usage-metrics"), active: map[string]string{}, suspect: map[string]bool{}, expired: map[string]string{}}
 }
 
 func (s *Store) manifestPath() string { return filepath.Join(s.dir, "accounts.json") }
@@ -256,6 +260,9 @@ func (s *Store) decorateLocked(out []Profile) []Profile {
 			} else if s.suspect[out[i].Provider+"/"+out[i].ID] {
 				out[i].Writable = false
 				out[i].Reason = "This copy holds another account's sign-in; sign in again to refresh it"
+			} else if s.signInExpiredLocked(out[i]) {
+				out[i].Writable = false
+				out[i].Reason = "This saved sign-in has expired; sign in again to switch to it"
 			}
 		}
 	}
@@ -661,11 +668,22 @@ func readLiveAccounts(ctx context.Context, live []quota.Account) []liveRead {
 // current live credential is captured first, and a journal lets the next
 // refresh finish or discard an interrupted switch.
 func (s *Store) Switch(provider, id string, live quota.Account) error {
+	return s.SwitchContext(context.Background(), provider, id, live)
+}
+
+// SwitchContext is Switch with the caller's cancellation: preparing a Codex
+// copy asks its issuer.
+func (s *Store) SwitchContext(ctx context.Context, provider, id string, live quota.Account) error {
 	if !supported(provider) {
 		return fmt.Errorf("%s accounts can't be switched", provider)
 	}
 	if !live.Writable() {
 		return errors.New("the agent's sign-in store is read-only here")
+	}
+	// A Codex copy that ran out is renewed before it can be handed over, or
+	// the switch is refused with nothing written (see prepareCodex).
+	if err := s.prepareCodex(ctx, provider, id); err != nil {
+		return err
 	}
 	// The issuer settles what a copy's tokens actually are. A copy that
 	// claims one account while holding another's would switch
@@ -822,6 +840,9 @@ func (s *Store) validateTargetLocked(provider, id string) (*Profile, map[string]
 	}
 	if s.suspect[provider+"/"+id] {
 		return nil, nil, errors.New("this saved copy holds another account's sign-in; sign in again to refresh it")
+	}
+	if s.signInExpiredLocked(*target) {
+		return nil, nil, errSignInExpired
 	}
 	doc, err := s.readCredential(*target)
 	if err != nil {

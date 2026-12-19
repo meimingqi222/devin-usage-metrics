@@ -32,6 +32,10 @@ type accountUIState struct {
 	confirmProvider string
 	confirmID       string
 	confirmWho      string
+	// confirmRunning is what Codex was running as when the open
+	// confirmation was shown; it decides what the user agreed to have
+	// stopped. nil for every other switch.
+	confirmRunning *accounts.CodexService
 	// removeID/removeWho hold a pending single-account removal; the
 	// confirmation names the account because the removal also syncs.
 	removeID, removeProvider, removeWho string
@@ -174,6 +178,15 @@ func switchableProvider(provider string) bool {
 	return false
 }
 
+// codexService and codexSwitch reach the real machine for a Codex switch:
+// the process listing, and the switch that closes the desktop app and
+// restarts the background service the user agreed to. Tests replace them so
+// they never list the machine's processes or touch Codex.
+var (
+	codexService = accounts.FindCodexService
+	codexSwitch  = (*accounts.Store).SwitchCodexApp
+)
+
 func (a *App) openAddAccount(provider string) {
 	if !switchableProvider(provider) {
 		return
@@ -206,7 +219,10 @@ func (a *App) startSwitch(provider, id string, confirm bool) {
 		a.setAccountMessage(provider, a.t("Sign in to this agent first; no live account was detected.", "请先在该 Agent 中登录，目前未检测到可用账号。"), true)
 		return
 	}
-	if !confirm {
+	// Codex asks about what it is running as once the process list is in.
+	// The generic confirmation would only be followed by that one whenever
+	// the desktop app or the background service is up.
+	if !confirm || provider == "codex" {
 		a.switchAccountNow(provider, id, live)
 		return
 	}
@@ -217,12 +233,23 @@ func (a *App) startSwitch(provider, id string, confirm bool) {
 			a.accountUI.confirmProvider = provider
 			a.accountUI.confirmID = id
 			a.accountUI.confirmWho = a.profileName(provider, p)
+			a.accountUI.confirmRunning = nil
 			return
 		}
 	}
 }
 
+// switchAccountNow switches the sign-in and restarts nothing but what the
+// provider's own flow finds running.
 func (a *App) switchAccountNow(provider, id string, live quota.Account) {
+	a.switchAccountConfirmed(provider, id, live, nil)
+}
+
+// switchAccountConfirmed switches the sign-in. running is what Codex was
+// running as when the user confirmed the switch: the desktop app and the
+// background service are stopped only as far as they were up then. nil means
+// nothing was confirmed.
+func (a *App) switchAccountConfirmed(provider, id string, live quota.Account, running *accounts.CodexService) {
 	if a.accountUI.switching == nil {
 		a.accountUI.switching = map[string]bool{}
 	}
@@ -237,6 +264,8 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 		a.setAccountMessage(provider, a.t("Switching Devin CLI and desktop sign-in…", "正在切换 Devin CLI 与桌面端登录…"), false)
 	} else if accounts.SwitchClosesClient(provider) {
 		a.setAccountMessage(provider, fmt.Sprintf(a.t("Switching %s; a running client is closed and reopened…", "正在切换 %s，运行中的客户端会关闭并重新打开…"), providerTitle(provider)), false)
+	} else if running != nil {
+		a.setAccountMessage(provider, a.t("Switching Codex; a running app or background service is closed and restarted…", "正在切换 Codex，运行中的应用或后台服务会关闭并重启…"), false)
 	}
 	a.work("switch/"+provider, func() func() {
 		ctx := accountDiagnosticContext(a.ctx, "account_switch")
@@ -244,7 +273,40 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 		started := time.Now()
 		syncdiag.Log(ctx, "desktop_account_switch_start")
 		var err error
-		if provider == "antigravity" {
+		var found accounts.CodexService
+		if provider == "codex" && running == nil {
+			found = codexService(ctx)
+			if found.App.Open || found.Running {
+				// The app keeps the sign-in it read when it started, and the
+				// service serves every other Codex client from what it read,
+				// so the switch only shows once they are stopped, and
+				// stopping them interrupts work in progress. Ask before
+				// anything is written, as for a client that is closed and
+				// reopened.
+				return func() {
+					delete(a.accountUI.switching, provider)
+					a.askCodexRestart(provider, id, found)
+				}
+			}
+		}
+		var outcome accounts.CodexSwitchOutcome
+		if provider == "codex" {
+			// Closing the app, restarting the service and waiting for the app
+			// to come back must all fit: the service restart alone is cut off
+			// at 45 seconds.
+			ctx, cancel := context.WithTimeout(ctx, 120*time.Second)
+			defer cancel()
+			ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "operation", "account_switch", "provider", provider)
+			var consent accounts.CodexConsent
+			if running != nil {
+				// The confirmation may have been open for minutes. List again
+				// and act on what runs now: a process number from before it
+				// may belong to another program by now.
+				consent = accounts.CodexConsent{App: running.App.Open, Service: running.Running}
+				found = codexService(ctx)
+			}
+			outcome, err = codexSwitch(a.accountStore, ctx, id, live, found, consent)
+		} else if provider == "antigravity" {
 			// Quitting, restarting and waiting for the client to come back
 			// must all fit: the switch worker waits up to 15s for the
 			// language service and again for the client itself.
@@ -267,13 +329,17 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 			ctx = syncdiag.WithFields(syncdiag.WithRun(ctx), "operation", "account_switch", "provider", provider)
 			err = a.accountStore.SwitchApp(ctx, provider, id, live)
 		} else {
-			err = a.accountStore.Switch(provider, id, live)
+			err = a.accountStore.SwitchContext(ctx, provider, id, live)
 		}
 		syncdiag.Log(ctx, "desktop_account_switch_result", "elapsed_ms", time.Since(started).Milliseconds(), "error", accounts.DiagnosticErrorCode(err))
 		return func() {
 			delete(a.accountUI.switching, provider)
 			if err != nil {
 				msg := a.switchError(provider, err)
+				if outcome.AppClosed && !outcome.AppReopened {
+					// The app was closed for a switch that did not happen.
+					msg += " " + a.t("Codex did not reopen; open it yourself.", "Codex 没有重新打开，请手动打开。")
+				}
 				a.setAccountMessage(provider, msg, true)
 				if a.accountsOpen() {
 					a.accountUI.managerMsg, a.accountUI.managerErr = msg, true
@@ -286,9 +352,13 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 				a.refreshQuota(true)
 				return
 			}
-			a.setAccountMessage(provider, a.t("Switched · new sessions use this account.", "已切换，新会话将使用该账号。"), false)
+			msg := a.t("Switched · new sessions use this account.", "已切换，新会话将使用该账号。")
+			if provider == "codex" {
+				msg = a.codexSwitchMessage(outcome, found)
+			}
+			a.setAccountMessage(provider, msg, false)
 			if a.accountsOpen() {
-				a.accountUI.managerMsg, a.accountUI.managerErr = a.t("Switched · new sessions use this account.", "已切换，新会话将使用该账号。"), false
+				a.accountUI.managerMsg, a.accountUI.managerErr = msg, false
 			}
 			a.profiles = a.accountStore.List()
 			a.updateQuotaRoster()
@@ -296,6 +366,43 @@ func (a *App) switchAccountNow(provider, id string, live quota.Account) {
 			a.refreshQuota(true)
 		}
 	})
+}
+
+// codexSwitchMessage says what a Codex switch did to what Codex was running
+// as: one sentence each for the desktop app and the background service, and
+// for the sessions beside them, which keep their account until restarted. A
+// step that did not work comes first, after a "but": the account did change.
+func (a *App) codexSwitchMessage(outcome accounts.CodexSwitchOutcome, found accounts.CodexService) string {
+	var done, failed []string
+	if outcome.AppClosed {
+		if outcome.AppReopened {
+			done = append(done, a.t("Codex was closed and reopened on the new account.", "Codex 已关闭并重新打开，现在使用新账号。"))
+		} else {
+			failed = append(failed, a.t("Codex did not reopen; open it yourself.", "Codex 没有重新打开，请手动打开。"))
+		}
+	}
+	if found.Running {
+		if outcome.ServiceRestarted {
+			done = append(done, a.t("Codex's background service was restarted.", "Codex 后台服务已重启。"))
+		} else {
+			failed = append(failed, a.t("Codex's background service did not restart: run codex app-server daemon restart.", "Codex 后台服务未能重启，请手动执行 codex app-server daemon restart。"))
+		}
+	}
+	if found.Clients > 0 {
+		done = append(done, a.t("Restart any other Codex session to use the new account.", "其他 Codex 会话需重启后才会使用新账号。"))
+	}
+	parts := append(failed, done...)
+	if len(parts) == 0 {
+		return a.t("Switched · new sessions use this account.", "已切换，新会话将使用该账号。")
+	}
+	sep := " "
+	if a.lang == "zh" {
+		sep = ""
+	}
+	if len(failed) > 0 {
+		return a.t("Switched, but ", "账号已切换，但 ") + strings.Join(parts, sep)
+	}
+	return a.t("Switched · ", "已切换。") + strings.Join(parts, sep)
 }
 
 // switchError turns the store's known switch failures into the UI language;
@@ -319,6 +426,9 @@ func (a *App) switchError(provider string, err error) string {
 		{"'s sign-in; sign in again to refresh it", "这个保存副本里是另一个账号的登录，请重新登录该账号以刷新副本。"},
 		{"the saved sign-in belongs to a different account", "保存的登录属于另一个账号，请重新登录该账号。"},
 		{"no saved sign-in", "这个账号在本机没有保存的登录，请重新登录。"},
+		{"this saved sign-in has expired; sign in again before switching to it", "这个账号保存的登录已失效，请重新登录后再切换；当前登录未被更改。"},
+		{"renew this saved sign-in", "刷新这个账号保存的登录失败（网络或登录服务暂时不可用），未做任何切换，请稍后重试。"},
+		{"Codex started after the confirmation", "确认期间 Codex 又启动了，没有做任何切换，请重新切换。"},
 		{"not a switchable account", "这个记录不是可切换的账号，请重新登录。"},
 		{"account switching is off", "账号切换未启用。"},
 		{"sign-in switched, but reopening Antigravity failed", "账号已切换，但重新打开 Antigravity 失败，请手动打开。"},
@@ -386,11 +496,48 @@ func (a *App) accountsConfirm(c *ui.Context) {
 		text = fmt.Sprintf(a.t(
 			"Switch to %s? A running %s is closed and reopened to load the new sign-in. Save any work first.",
 			"切换到 %s？正在运行的 %s 会关闭并重新打开以加载新登录。请先保存工作。"), a.accountUI.confirmWho, providerTitle(provider))
+	} else if running := a.accountUI.confirmRunning; running != nil {
+		// Only Codex's own confirmation reaches here, and it names what the
+		// switch will stop: the app, the service, or both.
+		switch {
+		case running.App.Open && running.Running:
+			text = fmt.Sprintf(a.t(
+				"Switch to %s? The Codex app is closed and reopened to load the new account, and its background service restarts, which interrupts open Codex sessions. Save any work first.",
+				"切换到 %s？Codex 应用会关闭并重新打开以加载新账号，后台服务也会重启，这会中断正在进行的 Codex 会话。请先保存工作。"), a.accountUI.confirmWho)
+		case running.App.Open:
+			text = fmt.Sprintf(a.t(
+				"Switch to %s? The Codex app is closed and reopened to load the new account. Save any work first.",
+				"切换到 %s？Codex 应用会关闭并重新打开以加载新账号。请先保存工作。"), a.accountUI.confirmWho)
+		default:
+			text = fmt.Sprintf(a.t(
+				"Switch to %s? Codex's background service is running and restarts to load the new account, which interrupts open Codex sessions. Save any work first.",
+				"切换到 %s？Codex 后台服务正在运行，会重启以加载新账号，这会中断正在进行的 Codex 会话。请先保存工作。"), a.accountUI.confirmWho)
+		}
 	}
 	title := fmt.Sprintf(a.t("Switch %s account", "切换 %s 账号"), providerTitle(provider))
+	running := a.accountUI.confirmRunning
 	if ui.AlertDialog(c, &a.accountUI.confirmOpen, title, text, a.t("Cancel", "取消"), a.t("Switch", "切换")) == 1 {
 		if live, ok := a.switchSource(provider); ok {
-			a.switchAccountNow(provider, a.accountUI.confirmID, live)
+			a.switchAccountConfirmed(provider, a.accountUI.confirmID, live, running)
+		}
+	}
+	if !a.accountUI.confirmOpen {
+		a.accountUI.confirmRunning = nil
+	}
+}
+
+// askCodexRestart opens the confirmation for a Codex switch that found the
+// desktop app or the background service running. Nothing has been written yet.
+func (a *App) askCodexRestart(provider, id string, running accounts.CodexService) {
+	for _, p := range a.profiles {
+		if p.Provider == provider && p.ID == id {
+			a.accountUI.menuOpen = false
+			a.accountUI.confirmOpen = true
+			a.accountUI.confirmProvider = provider
+			a.accountUI.confirmID = id
+			a.accountUI.confirmWho = a.profileName(provider, p)
+			a.accountUI.confirmRunning = &running
+			return
 		}
 	}
 }

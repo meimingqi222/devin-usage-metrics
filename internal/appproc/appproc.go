@@ -31,6 +31,11 @@ type Spec struct {
 	DataDirs []string
 	// Installs are probed for the executable when the app is not running.
 	Installs []string
+	// Command holds fragments every main process's command line must
+	// contain. One executable can serve as a desktop app and as a background
+	// service, and only the service's processes matter for some callers.
+	// Empty matches any.
+	Command []string
 }
 
 // Process is what Find saw: whether the app runs, its main process IDs, and
@@ -80,9 +85,33 @@ var closeTiming = struct {
 // the executable to relaunch. Helpers (--type= renderer/gpu processes) share
 // the executable, so a main process is one whose command line has no --type.
 func Find(ctx context.Context, spec Spec) Process {
-	var out Process
-	for _, p := range list(ctx) {
-		if !spec.isMain(p) {
+	return FindAll(ctx, spec)[0].Process
+}
+
+// Found is what one spec matched in a listing: the Process Find reports, and
+// each main process's executable by its ID. A caller that has to tell two
+// processes with the same name apart reads the paths; one is empty where the
+// machine hid it.
+type Found struct {
+	Process
+	Paths map[int]string
+}
+
+// FindAll answers Find for each spec from one listing of the machine's
+// processes: that listing is the expensive part of the lookup.
+func FindAll(ctx context.Context, specs ...Spec) []Found {
+	procs := list(ctx)
+	out := make([]Found, len(specs))
+	for i, spec := range specs {
+		out[i] = spec.findIn(procs)
+	}
+	return out
+}
+
+func (s Spec) findIn(procs []processInfo) Found {
+	var out Found
+	for _, p := range procs {
+		if !s.isMain(p) {
 			continue
 		}
 		out.Running = true
@@ -90,9 +119,13 @@ func Find(ctx context.Context, spec Spec) Process {
 		if out.Exec == "" && p.path != "" {
 			out.Exec = p.path
 		}
+		if out.Paths == nil {
+			out.Paths = map[int]string{}
+		}
+		out.Paths[p.pid] = p.path
 	}
 	if out.Exec == "" {
-		for _, install := range spec.Installs {
+		for _, install := range s.Installs {
 			if _, err := os.Stat(install); err == nil {
 				out.Exec = install
 				break
@@ -108,6 +141,11 @@ func (s Spec) isMain(p processInfo) bool {
 	}
 	if strings.Contains(p.command, "--type=") {
 		return false
+	}
+	for _, fragment := range s.Command {
+		if !strings.Contains(p.command, fragment) {
+			return false
+		}
 	}
 	return s.isDefaultInstance(p.command)
 }
@@ -353,6 +391,38 @@ func Launch(ctx context.Context, proc Process) error {
 	cmd.Stderr = nil
 	detach(cmd)
 	return cmd.Start()
+}
+
+// LaunchEntry starts a Store app the way the Start menu does, by its
+// AppsFolder entry (package family!application id). A packaged app started
+// from its executable alone runs without its package identity, which leaves
+// parts of it unusable. Explorer reports a failing exit code even when it
+// starts the app, so whether the app came up is for the caller to check.
+func LaunchEntry(entry string) {
+	if entry == "" {
+		return
+	}
+	cmd := exec.Command("explorer.exe", `shell:AppsFolder\`+entry)
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	detach(cmd)
+	_ = cmd.Start()
+}
+
+// OpenInShell has the shell open a file as a double-click in Explorer does.
+// The shell starts it outside the caller's process tree, which is how to run
+// something from a launcher that keeps what it starts inside a Windows job.
+// Explorer reports a failing exit code even when it opens the file, so the
+// outcome is for the caller to check.
+func OpenInShell(path string) {
+	if path == "" {
+		return
+	}
+	cmd := exec.Command("explorer.exe", path)
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	detach(cmd)
+	_ = cmd.Start()
 }
 
 type windowsProcessJSON struct {

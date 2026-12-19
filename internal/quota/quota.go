@@ -246,27 +246,12 @@ func Fetch(ctx context.Context, a Account, force bool) (Result, error) {
 	if e := ctx.Err(); e != nil {
 		return Result{}, e
 	}
-	if a.source == "" {
-		return Result{}, errors.New("account must come from Discover")
-	}
-	key := quotaKey(a)
-	registry.Lock()
-	s := registry.m[key]
-	if s == nil {
-		s = &entry{gate: make(chan struct{}, 1)}
-		if a.Provider == "claude" {
-			restoreQuotaCache(a, key, s)
-		}
-		registry.m[key] = s
-	}
-	registry.Unlock()
 	started := time.Now()
-	select {
-	case s.gate <- struct{}{}:
-	case <-ctx.Done():
-		return Result{}, ctx.Err()
+	s, key, release, err := lockAccount(ctx, a)
+	if err != nil {
+		return Result{}, err
 	}
-	defer func() { <-s.gate }()
+	defer release()
 	now := time.Now()
 	fallback := func(e error) (Result, error) {
 		if !s.at.IsZero() && now.Sub(s.at) <= 2*time.Hour {

@@ -118,6 +118,10 @@ func codexBaseDir() string {
 	return homePath(".codex")
 }
 
+// CodexHome is the directory Codex keeps its sign-in and its background
+// service in.
+func CodexHome() string { return codexBaseDir() }
+
 func codexSecureDirect(base string) bool {
 	b, err := os.ReadFile(filepath.Join(base, "config.toml"))
 	if err != nil {

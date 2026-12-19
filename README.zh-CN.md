@@ -73,7 +73,7 @@ Go 磁盘缓存与 Rust 快照分开，TTL 为 5 分钟；强制重新加载绕�
 
 - 仅在开启同步后向用户配置的自建 API 发送本地历史，GitHub 仅用于身份验证。
 - 实时配额访问对应供应商 API，OAuth 轮换可能写回 Agent 凭证；钥匙串发现需要明确授权。
-- 账号切换默认关闭；开启后会在本机保存账号名称和 Agent 登录副本，切换会改写 Agent 自己的登录存储。Devin 切号会同时更新 CLI（`credentials.toml` 和 `config.json` 中的组织 ID）和桌面 IDE：重写加密的 `state.vscdb`，写入账号的会话令牌，并关闭再重新打开 IDE。携带 auth1 长期凭证的账号会先刷新会话令牌；仅有授权码或已保存会话令牌的账号无需 auth1 也能切换两端。添加 Devin 账号会访问 Devin 登录服务（令牌交换、身份查询，auth1 账号还包括 IDE 令牌注册）；仅网页 Cookie 的旧记录仍只用于配额查询，同一组织下的多个 Devin 账号互不覆盖。删除账号只删本应用的副本，不会撤销上游会话。
+- 账号切换默认关闭；开启后会在本机保存账号名称和 Agent 登录副本，切换会改写 Agent 自己的登录存储。Devin 切号会同时更新 CLI（`credentials.toml` 和 `config.json` 中的组织 ID）和桌面 IDE：重写加密的 `state.vscdb`，写入账号的会话令牌，并关闭再重新打开 IDE。携带 auth1 长期凭证的账号会先刷新会话令牌；仅有授权码或已保存会话令牌的账号无需 auth1 也能切换两端。添加 Devin 账号会访问 Devin 登录服务（令牌交换、身份查询，auth1 账号还包括 IDE 令牌注册）；仅网页 Cookie 的旧记录仍只用于配额查询，同一组织下的多个 Devin 账号互不覆盖。切换到登录已到期的 Codex 存档账号时，会先访问 OpenAI 续期该副本；若其 refresh token 已不被接受则拒绝切换，现有登录保持不变。Codex 应用或后台服务在运行时，切换会先说明将关闭或重启什么并征得同意，再关闭并重新打开应用，用 `codex app-server daemon restart` 重启后台服务。删除账号只删本应用的副本，不会撤销上游会话。
 - 定价从 `models.opencode.ai` 与 Devin 文档刷新，缓存 24h，失败退避 1h。`DEVIN_USAGE_DISABLE_MODELS_FETCH=1` 关闭定价拉取；`DEVIN_USAGE_MODELS_URL` / `DEVIN_USAGE_MODELS_PATH` 可覆盖来源和缓存。
 - 打包版本启动 10 秒后及每 4 小时检查一次 GitHub 更新并自动下载（`config.json` 中 `auto_check_updates: false` 可关闭），安装仍需用户确认；ZIP SHA-256 校验用于检测损坏，不代替发布者签名。
 - 压缩建议只有明确应用/撤销才修改 Claude/Codex 设置，保留无关内容、拒绝覆盖检测到的外部修改；撤销记录不参与同步。应用后请开启新的 Agent 会话。

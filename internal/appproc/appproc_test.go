@@ -300,3 +300,59 @@ func TestFindFallsBackToTheInstalledExecutable(t *testing.T) {
 		t.Fatalf("Launch without an executable = %v", err)
 	}
 }
+
+// One executable can be a desktop app and a background service. A spec names
+// the service by its command line, and several specs share one listing: on
+// Windows that listing is a PowerShell call, the expensive part of a lookup.
+// What each match is told apart by, where the command line cannot, is where
+// its executable lives, so a listing reports every main process's path.
+func TestFindFiltersByCommandLineFromOneListing(t *testing.T) {
+	home := t.TempDir()
+	cli := filepath.Join(home, "bin", "codex.exe")
+	app := filepath.Join(home, "app", "ChatGPT.exe")
+	procs := []processInfo{
+		{pid: 21, name: "codex.exe", path: cli, command: exeCommand(cli, "app-server", "--listen", "unix://", "--managed-daemon")},
+		{pid: 22, name: "codex.exe", path: cli, command: exeCommand(cli, "app-server", "daemon", "pid-update-loop")},
+		{pid: 23, name: "codex.exe", path: cli, command: exeCommand(cli, "--type=renderer")},
+		{pid: 24, name: "codex.exe", command: exeCommand(cli, "resume", "--last")},
+		{pid: 25, name: "ChatGPT.exe", path: app, command: exeCommand(app)},
+		{pid: 26, name: "codex-windows-sandbox-service.exe", command: `sandbox`},
+	}
+	m := stubMachine(t)
+	m.alive = procs
+	listings := 0
+	oldList := list
+	list = func(context.Context) []processInfo {
+		listings++
+		return append([]processInfo(nil), m.alive...)
+	}
+	t.Cleanup(func() { list = oldList })
+
+	daemon := Spec{Name: "Codex", Exes: []string{"codex", "chatgpt"}, Command: []string{"app-server", "--managed-daemon"}}
+	updater := Spec{Name: "Codex", Exes: []string{"codex"}, Command: []string{"app-server daemon"}}
+	any := Spec{Name: "Codex", Exes: []string{"codex", "chatgpt"}}
+	got := FindAll(context.Background(), any, daemon, updater)
+	want := []Found{
+		{Process{Running: true, PIDs: []int{21, 22, 24, 25}, Exec: cli}, map[int]string{21: cli, 22: cli, 24: "", 25: app}},
+		{Process{Running: true, PIDs: []int{21}, Exec: cli}, map[int]string{21: cli}},
+		{Process{Running: true, PIDs: []int{22}, Exec: cli}, map[int]string{22: cli}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("FindAll = %+v, want %+v", got, want)
+	}
+	// Find reports what the first spec found, as it always did.
+	if find := Find(context.Background(), any); !reflect.DeepEqual(find, want[0].Process) {
+		t.Fatalf("Find = %+v, want %+v", find, want[0].Process)
+	}
+	if listings != 2 {
+		t.Fatalf("process listings: %d, want one per call", listings)
+	}
+	// A helper never counts, command line or not; a fragment that is missing
+	// leaves the process out.
+	if (any).isMain(procs[2]) {
+		t.Fatal("a helper process counted as a main process")
+	}
+	if (updater).isMain(procs[0]) || !(updater).isMain(procs[1]) {
+		t.Fatal("the updater's two words must stand together")
+	}
+}
