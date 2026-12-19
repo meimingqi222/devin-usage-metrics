@@ -17,7 +17,7 @@ func TestRiverPilotLoadSessionsUsageAndErrors(t *testing.T) {
 	exec(t, database, "CREATE TABLE threads (id TEXT PRIMARY KEY, body TEXT NOT NULL)")
 	exec(t, database, "CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, thread_id TEXT, body TEXT)")
 	exec(t, database, "INSERT INTO threads VALUES (?, ?)", "fixture-thread", `{"id":"fixture-thread","title":"Synthetic fixture","cwd":"/projects/example","model":"fixture/default-model","effort":"high","lastUsedAt":"2026-01-02T03:04:05.250Z"}`)
-	call := `{"kind":"call","responseId":"response-1","startedAt":"2026-01-02T03:04:05.000Z","firstVisibleAt":"2026-01-02T03:04:05.250Z","completedAt":"2026-01-02T03:04:06.000Z","usage":{"input_tokens":100,"cached_input_tokens":40,"cache_creation_input_tokens":10,"output_tokens":23,"reasoning_output_tokens":5,"total_tokens":128},"routing":{"model":"fixture/Kimi-K3.1-Pro","provider":"river"},"threadId":"fixture-thread"}`
+	call := `{"kind":"call","responseId":"response-1","startedAt":"2026-01-02T03:04:05.000Z","firstVisibleAt":"2026-01-02T03:04:05.250Z","completedAt":"2026-01-02T03:04:06.000Z","usage":{"input_tokens":100,"cached_input_tokens":40,"cache_creation_input_tokens":10,"output_tokens":23,"reasoning_output_tokens":5,"total_tokens":123},"routing":{"model":"fixture/Kimi-K3.1-Pro","provider":"river"},"threadId":"fixture-thread"}`
 	for _, body := range []string{
 		call, "{", call, call,
 		`{"kind":"call","responseId":"response-partial","startedAt":"","usage":{"input_tokens":5,"output_tokens":2},"threadId":"fixture-thread"}`,
