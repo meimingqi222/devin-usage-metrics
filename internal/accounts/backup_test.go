@@ -243,3 +243,40 @@ func TestFailedManifestWriteRollsBack(t *testing.T) {
 		}
 	})
 }
+
+// TestBackupEnvelopeRoundsAreFixed pins the on-wire format: production seals
+// every envelope, including ones keyed by the 43-character base64url
+// device-pairing master key, at 600,000 rounds and rejects any other count.
+// Older clients only open that count and DropUnreadableAccountSnapshots
+// deletes what they cannot open, so changing it would lose snapshots. Test
+// binaries derive at backupTestRounds through the same single code path.
+func TestBackupEnvelopeRoundsAreFixed(t *testing.T) {
+	if backupRounds != 600_000 {
+		t.Fatalf("backupRounds changed to %d; older clients only open 600000-round envelopes", backupRounds)
+	}
+	if got := backupIterations(); got != backupTestRounds {
+		t.Fatalf("test binaries must derive at %d rounds, got %d", backupTestRounds, got)
+	}
+	masterKey := "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, password := range []string{backupTestPassword, masterKey} {
+		raw, err := SealBackup(backupFixture(), password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e backupEnvelope
+		if err := json.Unmarshal(raw, &e); err != nil {
+			t.Fatal(err)
+		}
+		if e.Iterations != backupIterations() {
+			t.Fatalf("password of length %d sealed at %d rounds, want %d", len(password), e.Iterations, backupIterations())
+		}
+		if _, err := OpenBackup(raw, password); err != nil {
+			t.Fatal(err)
+		}
+		e.Iterations++
+		tampered, _ := json.Marshal(e)
+		if _, err := OpenBackup(tampered, password); err == nil || errors.Is(err, ErrBackupPassword) {
+			t.Fatalf("envelope with foreign iteration count must be rejected as unsupported, got %v", err)
+		}
+	}
+}

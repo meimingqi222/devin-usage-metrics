@@ -173,7 +173,7 @@ func (s *Store) switchApp(ctx context.Context, provider, id string, live quota.A
 			// The main process may write its in-memory token back just after
 			// the child starts; reassert once more after it settles and make
 			// sure the selected account actually won before reporting success.
-			time.Sleep(time.Second)
+			time.Sleep(languageServerSettle)
 			if err := s.Reapply(provider, id, live); err != nil {
 				return fmt.Errorf("re-assert the new sign-in: %w", err)
 			}
@@ -384,13 +384,23 @@ func killPids(ctx context.Context, pids []int) {
 	_ = waitPidsGone(ctx, pids, time.Second)
 }
 
+// languageServerSettle and antigravityPoll pace the Antigravity process
+// handshake: the language-server respawn and the client start-up wait.
+// They are variables, not constants, so the test binary can shrink them —
+// fixture processes respawn in milliseconds, and stretching the pacing to
+// production values only wastes test time without covering more code.
+var (
+	languageServerSettle = time.Second
+	antigravityPoll      = 500 * time.Millisecond
+)
+
 func waitLanguageServerRespawn(ctx context.Context, app antigravityApp, old []int, timeout time.Duration) bool {
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
 		select {
 		case <-ctx.Done():
 			return false
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(antigravityPoll):
 		}
 		now := languageServers(ctx, app)
 		for _, pid := range now {
@@ -1077,7 +1087,7 @@ func waitAntigravityRunning(ctx context.Context, timeout time.Duration) {
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(antigravityPoll):
 		}
 	}
 }

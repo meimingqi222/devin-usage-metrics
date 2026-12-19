@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"testing"
 	"time"
 	"unicode/utf8"
 
@@ -73,8 +74,22 @@ func CheckBackupPassword(password string) error {
 	return nil
 }
 
+// backupTestRounds replaces backupRounds inside test binaries only. Every
+// envelope a test seals or opens then skips the full-strength derivation,
+// which dominated the sync test suites. The production format stays fixed at
+// backupRounds: older clients reject any other count and
+// DropUnreadableAccountSnapshots deletes what they reject.
+const backupTestRounds = 1_000
+
+func backupIterations() int {
+	if testing.Testing() {
+		return backupTestRounds
+	}
+	return backupRounds
+}
+
 func backupCipher(password string, salt []byte) (cipher.AEAD, error) {
-	key, err := pbkdf2.Key(sha256.New, password, append([]byte(backupDomain), salt...), backupRounds, 32)
+	key, err := pbkdf2.Key(sha256.New, password, append([]byte(backupDomain), salt...), backupIterations(), 32)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +139,7 @@ func SealBackup(b Backup, password string) ([]byte, error) {
 		return nil, errors.New("account backup exceeds size limit")
 	}
 	defer clear(plain)
-	e := backupEnvelope{Version: 1, Cipher: "AES-256-GCM", KDF: "PBKDF2-SHA256", Iterations: backupRounds, Salt: make([]byte, 16), Nonce: make([]byte, 12)}
+	e := backupEnvelope{Version: 1, Cipher: "AES-256-GCM", KDF: "PBKDF2-SHA256", Iterations: backupIterations(), Salt: make([]byte, 16), Nonce: make([]byte, 12)}
 	if _, err := rand.Read(e.Salt); err != nil {
 		return nil, err
 	}
@@ -142,7 +157,7 @@ func SealBackup(b Backup, password string) ([]byte, error) {
 func OpenBackup(raw []byte, password string) (Backup, error) {
 	var b Backup
 	var e backupEnvelope
-	if len(raw) > MaxBackupBytes || json.Unmarshal(raw, &e) != nil || e.Version != 1 || e.Cipher != "AES-256-GCM" || e.KDF != "PBKDF2-SHA256" || e.Iterations != backupRounds || len(e.Salt) != 16 || len(e.Nonce) != 12 || len(e.Ciphertext) < 16 || len(e.Ciphertext) > maxPlainBytes+16 {
+	if len(raw) > MaxBackupBytes || json.Unmarshal(raw, &e) != nil || e.Version != 1 || e.Cipher != "AES-256-GCM" || e.KDF != "PBKDF2-SHA256" || e.Iterations != backupIterations() || len(e.Salt) != 16 || len(e.Nonce) != 12 || len(e.Ciphertext) < 16 || len(e.Ciphertext) > maxPlainBytes+16 {
 		return b, errors.New("unsupported or damaged encrypted account backup")
 	}
 	if err := CheckBackupPassword(password); err != nil {
