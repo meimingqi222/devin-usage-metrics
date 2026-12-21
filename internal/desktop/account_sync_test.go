@@ -391,6 +391,9 @@ func TestAccountsPageOwnsAccountSync(t *testing.T) {
 	if !tt.HasText("本设备正在等待确认") {
 		t.Fatal("pairing state is not surfaced on the accounts page")
 	}
+	if !tt.HasText("检查确认状态") || tt.HasText("立即同步") {
+		t.Fatal("pairing state does not offer a manual approval check instead of sync now")
+	}
 }
 
 // TestTwoDevicesPairEndToEnd runs the full pairing handshake through the
@@ -822,6 +825,52 @@ func TestNewDeviceConfirmsSyncKeyCode(t *testing.T) {
 	}
 	if got := snapshots(); got == 0 {
 		t.Fatal("confirmed device did not upload its snapshot")
+	}
+}
+
+// TestPairingPollNoticesApproval checks that a pending device re-checks on
+// its own, without a manual or minute-ticker sync, and keeps a single timer.
+func TestPairingPollNoticesApproval(t *testing.T) {
+	prev := accountPairingPollInterval
+	accountPairingPollInterval = 20 * time.Millisecond
+	t.Cleanup(func() { accountPairingPollInterval = prev })
+	a := fixture(t)
+	ts, _ := accountSyncCloud(t)
+	signInAccountSync(t, ts)
+
+	foreign, err := syncclient.GenerateAccountDeviceKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := syncclient.AcquireAccountKey(context.Background(), foreign)
+	if err != nil || found.Key == "" {
+		t.Fatalf("foreign device did not found the sync: %+v %v", found, err)
+	}
+
+	a.openAccountBackup("sync")
+	a.runAccountBackup()
+	settleAccountSync(t, a)
+	if !a.accountSync.pairing {
+		t.Fatal("local device is not pending")
+	}
+	// Extra syncs while pairing must not multiply timers.
+	a.syncAccounts()
+	a.syncAccounts()
+	settleAccountSync(t, a)
+
+	approveLocalPendingDevice(t, a, found.Key)
+
+	deadline := time.Now().Add(10 * time.Second)
+	for !a.accountSync.confirming {
+		a.drain()
+		if time.Now().After(deadline) {
+			t.Fatalf("pairing poll did not notice approval: pairing=%v poll=%v", a.accountSync.pairing, a.accountSync.pairingPoll)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	settleAccountSync(t, a)
+	if a.accountSync.confirmFingerprint != syncclient.AccountMasterFingerprint(found.Key) {
+		t.Fatalf("confirmation fingerprint mismatch: %q", a.accountSync.confirmFingerprint)
 	}
 }
 

@@ -41,6 +41,7 @@ type accountSyncState struct {
 	// approved device has wrapped the master key to it yet. The accounts
 	// page shows the pairing code the user compares on the other device.
 	pairing                                   bool
+	pairingPoll                               bool   // a re-check timer is already scheduled while pairing
 	confirming                                bool   // master key acquired but its fingerprint is not confirmed yet
 	rejectedMaster                            bool   // the user rejected a mismatched sync key code; kept until a key is confirmed
 	confirmFingerprint                        string // sync key code awaiting the user's match
@@ -59,6 +60,33 @@ type accountSyncState struct {
 	migration                                 bool // legacy password-sealed snapshots detected
 	lastAt                                    time.Time
 	result                                    syncclient.AccountSyncResult
+}
+
+// accountPairingPollInterval is how often a pairing device re-checks whether
+// another device approved it; a variable so tests can shorten it.
+var accountPairingPollInterval = 10 * time.Second
+
+// schedulePairingPoll re-runs the sync shortly while this device waits for
+// approval. At most one timer is pending; stale ones are dropped by the
+// generation check.
+func (a *App) schedulePairingPoll() {
+	if a.accountSync.pairingPoll {
+		return
+	}
+	a.accountSync.pairingPoll = true
+	generation := a.accountSync.generation
+	time.AfterFunc(accountPairingPollInterval, func() {
+		a.post(func() {
+			if generation != a.accountSync.generation {
+				return
+			}
+			a.accountSync.pairingPoll = false
+			if !a.accountSync.pairing {
+				return
+			}
+			a.syncAccounts()
+		})
+	})
 }
 
 func (a *App) openAccountBackup(mode string) {
@@ -303,6 +331,7 @@ func (a *App) syncAccounts() {
 				a.accountSync.confirming, a.accountSync.confirmFingerprint = false, ""
 				a.accountSync.key = ""
 				a.accountSync.devices = acquired.Devices
+				a.schedulePairingPoll()
 				if a.accountSync.dirty {
 					a.syncAccounts()
 				}
@@ -980,10 +1009,12 @@ func (a *App) accountSyncSettings(c *ui.Context) {
 				}
 				if cfg.Enabled && ready {
 					label := a.t("Sync now", "立即同步")
-					if st.failed {
+					if st.pairing {
+						label = a.t("Check approval", "检查确认状态")
+					} else if st.failed {
 						label = a.t("Retry", "重试")
 					}
-					if accountButton(c, label, false).Disabled(syncing || st.pairing).Clicked() {
+					if accountButton(c, label, false).Disabled(syncing).Clicked() {
 						a.syncAccounts()
 					}
 					if accountButton(c, a.t("Details", "详情"), false).Clicked() {
