@@ -317,7 +317,23 @@ func antigravityAlias(s string) (Price, bool) {
 		if p, ok := lookup(api, base); ok {
 			return p, true
 		}
-		return lookup(api, base+"-preview")
+		if p, ok := lookup(api, base+"-preview"); ok {
+			return p, true
+		}
+		// Google lists the helium codename without its generation
+		// number (gemini-helium), while Antigravity calls it
+		// gemini-4-helium. The reseller-only gemini-4-helium quotes
+		// disagree on price, so they never become a bare alias;
+		// dropping the generation segment reaches the google quote.
+		if rest, ok := strings.CutPrefix(bare(base), "gemini-"); ok {
+			if i := strings.IndexByte(rest, '-'); i > 0 && rest[i+1:] != "" && strings.Trim(rest[:i], "0123456789") == "" {
+				if p, ok := lookup(api, "gemini-"+rest[i+1:]); ok {
+					return p, true
+				}
+				return lookup(api, "gemini-"+rest[i+1:]+"-preview")
+			}
+		}
+		return Price{}, false
 	}
 	if p, ok := find(s); ok {
 		return p, true

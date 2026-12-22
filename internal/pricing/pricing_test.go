@@ -251,7 +251,7 @@ func TestRefreshPublicContract(t *testing.T) {
 	fb, _ := json.Marshal(families)
 	mb, _ := json.Marshal(modelFamilies)
 	originalDoc := "export const modelCostData = " + string(rb) + "; const longContextFamilies = " + string(fb) + "; const longContextModelFamilies = " + string(mb)
-	catalog := `{"google":{"models":{"gemini-3.8-flash":{"cost":{"input":2,"output":10,"cache_read":0.1}},"gemini-4-argon":{"cost":{"input":4,"output":20,"cache_read":0.2}},"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}}}},"openai":{"models":{"gpt-test":{"cost":{"input":2,"output":10,"cache_read":0,"cache_write":0,"tiers":[{"tier":{"type":"context","size":100},"input":4,"output":15}]}}}},"reseller":{"models":{"gpt-test":{"cost":{"input":9,"output":90}},"novel":{"cost":{"input":1,"output":2}}}},"other":{"models":{"novel":{"cost":{"input":3,"output":6}}}}}`
+	catalog := `{"google":{"models":{"gemini-3.8-flash":{"cost":{"input":2,"output":10,"cache_read":0.1}},"gemini-4-argon":{"cost":{"input":4,"output":20,"cache_read":0.2}},"gemini-4-neon":{"cost":{"input":3,"output":15,"cache_read":0.15}},"gemini-helium":{"cost":{"input":1.5,"output":7.5,"cache_read":0.075}}}},"openai":{"models":{"gpt-test":{"cost":{"input":2,"output":10,"cache_read":0,"cache_write":0,"tiers":[{"tier":{"type":"context","size":100},"input":4,"output":15}]}}}},"reseller":{"models":{"gpt-test":{"cost":{"input":9,"output":90}},"novel":{"cost":{"input":1,"output":2}},"google/gemini-4-helium":{"cost":{"input":9,"output":90},"canonical_model_id":"google/gemini-helium"}}},"other":{"models":{"novel":{"cost":{"input":3,"output":6}},"google/gemini-4-helium":{"cost":{"input":8,"output":80}}}}}`
 	doc := `export const modelCostData = [{"tier":"TEAMS_TIER_PRO","model_uid":"future-fast","label":"Future Fast","input_cost_per_million_usd":1,"output_cost_per_million_usd":2,"cache_read_cost_per_million_usd":0.1,"cache_write_cost_per_million_usd":3}];
  const longContextFamilies = {'Future': {threshold:'123K',input:'$7.00',output:'$9',cacheInput:'$0.7',},};
  const longContextModelFamilies = {'future-fast':'Future',};`
@@ -339,6 +339,19 @@ func TestRefreshPublicContract(t *testing.T) {
 			t.Fatalf("%s unpriced", name)
 		}
 		near(t, c, 18e-6)
+	}
+	// Antigravity's gemini-4-helium bills as google's gemini-helium: the
+	// generation segment differs, and the disagreeing reseller-only
+	// gemini-4-helium quotes never form a bare alias.
+	for _, name := range []string{"gemini-4-helium", "gemini-4-helium-high", "gemini-4-helium-h"} {
+		c, ok := pricing.Cost(model.Turn{Agent: model.Antigravity, Model: name, InputTokens: 1, OutputTokens: 1}, "")
+		if !ok {
+			t.Fatalf("%s unpriced", name)
+		}
+		near(t, c, 9e-6)
+	}
+	if _, ok := pricing.Cost(model.Turn{Agent: model.Codex, Model: "gemini-4-helium", InputTokens: 1, OutputTokens: 1}, ""); ok {
+		t.Fatal("generation-dropped helium priced outside Antigravity")
 	}
 	// Devin models missing from the Pro table fall back to the API catalog
 	// (the fake Pro doc lists only future-fast), at the base model's rate.
