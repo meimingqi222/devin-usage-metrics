@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/meimingqi222/devin-usage-metrics/internal/devinide"
@@ -19,13 +20,20 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/syncdiag"
 )
 
+// devinAPIServer is the API server a Devin (auth1) login must use. Plain
+// Windsurf API keys keep the server.codeium.com default in the injector;
+// only a session-token login gets this one, as cockpit-tools does.
+const devinAPIServer = "https://server.self-serve.windsurf.com"
+
 var (
 	// Test hooks: never touch a real IDE or the real service.
 	devinStateDB = devinide.StateDB
 	devinFind    = devinide.Find
 	devinClose   = devinide.Close
 	devinInject  = devinide.Inject
-	devinLaunch  = devinide.Launch
+	devinLaunch  = func(ctx context.Context, p devinide.IDEProcess, dir string) error {
+		return devinide.Launch(ctx, p, dir)
+	}
 	devinRefresh = RefreshDevinIDE
 )
 
@@ -41,9 +49,11 @@ func devinIDEAvailable(dbPath string) bool {
 
 // switchDevinApp switches one logical account in both places Devin keeps a
 // login: the CLI's credentials.toml/config.json and the desktop IDE's
-// state.vscdb. Neither store is required to hold a login first, and the IDE
-// half does not require auth1: a saved session token is exactly what
-// cockpit-tools injects, and the IDE adopts it as its access token.
+// state.vscdb. Neither store is required to hold a login first. With auth1,
+// the refresh mints the machine-bound ide_token the IDE authenticates with
+// and the session token the CLI uses; without auth1, a saved session token
+// is injected directly, as cockpit-tools does for authorization-code
+// accounts.
 func (s *Store) switchDevinApp(ctx context.Context, id string, live quota.Account) error {
 	targetDoc, docErr := s.ProfileCredential("devin", id)
 	if docErr != nil {
@@ -100,11 +110,18 @@ func (s *Store) switchDevinApp(ctx context.Context, id string, live quota.Accoun
 	}
 
 	procs := devinFind(ctx)
+	apiServer := firstNonEmpty(str(targetDoc["api_server_url"]), str(targetDoc["windsurf_api_server_url"]))
+	if apiServer == "" && strings.HasPrefix(session, "devin-session-token$") {
+		// An auth1 login with no saved server is a Devin account, and
+		// cockpit-tools writes the self-serve domain for those.
+		apiServer = devinAPIServer
+	}
 	signIn := devinide.SignIn{
 		Token:     session,
+		IDEToken:  refresh.IDEToken,
 		Name:      firstNonEmpty(str(targetDoc["name"]), refresh.Name),
 		Email:     firstNonEmpty(str(targetDoc["email"]), refresh.Email),
-		APIServer: str(targetDoc["api_server_url"]),
+		APIServer: apiServer,
 		AccountID: firstNonEmpty(refresh.AccountID, str(targetDoc["account_id"])),
 		OrgID:     firstNonEmpty(refresh.OrgID, str(targetDoc["org_id"])),
 		ProtoB64:  firstNonEmpty(refresh.UserStatusB64, str(targetDoc["devin_user_status_proto_b64"])),
@@ -125,7 +142,7 @@ func (s *Store) switchDevinApp(ctx context.Context, id string, live quota.Accoun
 	// Restart only what was running: launching an IDE the user did not have
 	// open would be surprising, and they can always reopen it themselves.
 	if procs.Running {
-		_ = devinLaunch(ctx, procs)
+		_ = devinLaunch(ctx, procs, devinide.UserDataRoot(dbPath))
 	}
 
 	// Persist the refreshed identity back into the saved copy so the next

@@ -9,9 +9,12 @@
 package devinide
 
 import (
+	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 const (
@@ -58,23 +61,66 @@ func UserDataDirs() ([]string, error) {
 	}
 }
 
-// StateDB returns the first existing state.vscdb under the candidates,
-// or the default location when none exists yet.
+// StateDB picks the candidate directory the way cockpit-tools does: a
+// database carrying a codeium.installationId wins over one carrying only a
+// login, which wins over any database at all — not merely the first
+// existing one. Picking a fresh empty Devin database over the live Windsurf
+// login would inject into a store the IDE never reads.
+// userDataDirs is the candidate source, replaced by tests.
+var userDataDirs = UserDataDirs
+
 func StateDB() (string, error) {
-	dirs, err := UserDataDirs()
+	dirs, err := userDataDirs()
 	if err != nil {
 		return "", err
-	}
-	for _, dir := range dirs {
-		p := stateDBPath(dir)
-		if _, err := os.Stat(p); err == nil {
-			return p, nil
-		}
 	}
 	if len(dirs) == 0 {
 		return "", errNoHome
 	}
+	best, bestScore := -1, 0
+	for i, dir := range dirs {
+		if score := stateDBScore(stateDBPath(dir)); score > bestScore {
+			best, bestScore = i, score
+		}
+	}
+	if best >= 0 {
+		return stateDBPath(dirs[best]), nil
+	}
+	for _, dir := range dirs {
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return stateDBPath(dir), nil
+		}
+	}
 	return stateDBPath(dirs[0]), nil
+}
+
+// stateDBScore mirrors cockpit-tools' state_db_score: an unreadable
+// database still outranks none, an extension state with an installation ID
+// is the strongest witness of a live install, and a saved login is next.
+func stateDBScore(dbPath string) int {
+	if _, err := os.Stat(dbPath); err != nil {
+		return 0
+	}
+	ctx := context.Background()
+	db, err := openStateDB(ctx, dbPath, true)
+	if err != nil {
+		return 10
+	}
+	defer db.Close()
+	score := 10
+	if raw, ok, err := readItem(ctx, db, extensionStateKey); err == nil && ok {
+		score += 20
+		var state map[string]any
+		if json.Unmarshal([]byte(raw), &state) == nil {
+			if id, ok := state["codeium.installationId"].(string); ok && strings.TrimSpace(id) != "" {
+				score += 100
+			}
+		}
+	}
+	if _, ok, err := readItem(ctx, db, authStatusKey); err == nil && ok {
+		score += 30
+	}
+	return score
 }
 
 func stateDBPath(userDataDir string) string {
@@ -85,4 +131,10 @@ func stateDBPath(userDataDir string) string {
 // that owns it; the encryption key lookup needs the root's Local State.
 func userDataRootForDB(dbPath string) string {
 	return filepath.Dir(filepath.Dir(filepath.Dir(dbPath)))
+}
+
+// UserDataRoot is userDataRootForDB for callers that relaunch the IDE
+// against the directory the injection wrote.
+func UserDataRoot(dbPath string) string {
+	return userDataRootForDB(dbPath)
 }

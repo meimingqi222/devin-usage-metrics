@@ -383,10 +383,16 @@ func terminate(pid int, force bool) {
 // Launch restarts the app detached. A missing executable is not an error:
 // the switch already succeeded and the user can start the app themselves.
 func Launch(ctx context.Context, proc Process) error {
+	return LaunchArgs(ctx, proc, nil)
+}
+
+// LaunchArgs is Launch with extra arguments, for callers that must bind the
+// restart to the store they just wrote (an IDE --user-data-dir).
+func LaunchArgs(ctx context.Context, proc Process, args []string) error {
 	if proc.Exec == "" {
 		return nil
 	}
-	cmd := exec.Command(proc.Exec)
+	cmd := exec.Command(proc.Exec, args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	detach(cmd)

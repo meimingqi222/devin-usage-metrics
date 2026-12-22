@@ -83,7 +83,7 @@ func windowsEncryptionKey(userDataRoot string) ([]byte, error) {
 	return key, nil
 }
 
-func platformEncryptSecret(plaintext []byte, userDataRoot string) ([]byte, error) {
+func platformEncryptSecret(plaintext []byte, userDataRoot, _ string) ([]byte, error) {
 	key := testSafeStorageKey
 	if key == nil {
 		var err error

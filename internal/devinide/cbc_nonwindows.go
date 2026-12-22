@@ -6,10 +6,9 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/pbkdf2"
 	"crypto/sha1"
-	"encoding/binary"
 	"errors"
-	"hash"
 )
 
 // Electron safeStorage off Windows is AES-128-CBC over a PBKDF2-SHA1 key,
@@ -28,61 +27,15 @@ var linuxV10Key = [16]byte{
 }
 
 // pbkdf2SHA1Key is the narrow PBKDF2 the safeStorage scheme needs: SHA1,
-// 16 output bytes. golang.org/x/crypto is intentionally not pulled in for
-// this one construction.
+// 16 output bytes.
 func pbkdf2SHA1Key(password string, iterations int) [16]byte {
+	dk, err := pbkdf2.Key(sha1.New, password, cbcSalt, iterations, 16)
+	if err != nil {
+		panic(err)
+	}
 	var key [16]byte
-	h := sha1.New
-	// Only the first block is ever needed for 16 output bytes with SHA1.
-	var counter [4]byte
-	binary.BigEndian.PutUint32(counter[:], 1)
-	mac := newHMAC(h, []byte(password))
-	mac.Write(cbcSalt)
-	mac.Write(counter[:])
-	u := mac.Sum()
-	t := append([]byte(nil), u...)
-	for i := 1; i < iterations; i++ {
-		mac = newHMAC(h, []byte(password))
-		mac.Write(u)
-		u = mac.Sum()
-		for j := range t {
-			t[j] ^= u[j]
-		}
-	}
-	copy(key[:], t[:16])
+	copy(key[:], dk)
 	return key
-}
-
-type hmacWriter struct {
-	inner, outer hash.Hash
-}
-
-func newHMAC(h func() hash.Hash, key []byte) *hmacWriter {
-	if len(key) > 64 {
-		d := h()
-		d.Write(key)
-		key = d.Sum(nil)
-	}
-	ipad, opad := make([]byte, 64), make([]byte, 64)
-	copy(ipad, key)
-	copy(opad, key)
-	for i := range ipad {
-		ipad[i] ^= 0x36
-		opad[i] ^= 0x5c
-	}
-	inner, outer := h(), h()
-	inner.Write(ipad)
-	outer.Write(opad)
-	return &hmacWriter{inner: inner, outer: outer}
-}
-
-func (m *hmacWriter) Write(p []byte) (int, error) { return m.inner.Write(p) }
-
-func (m *hmacWriter) Sum() []byte {
-	inner := m.inner.Sum(nil)
-	m.outer.Reset()
-	m.outer.Write(inner)
-	return m.outer.Sum(nil)
 }
 
 func cbcEncrypt(prefix string, key [16]byte, plaintext []byte) ([]byte, error) {

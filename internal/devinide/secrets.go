@@ -1,9 +1,12 @@
 package devinide
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/meimingqi222/devin-usage-metrics/internal/sqlite"
 )
 
 // errUnsupportedPlatform reports a target whose safeStorage scheme this build
@@ -66,9 +69,30 @@ func secretPrefix(data []byte) string {
 }
 
 // encryptSecret encrypts plaintext with the platform safeStorage key derived
-// from the user-data root that owns the database.
-func encryptSecret(plaintext []byte, userDataRoot string) ([]byte, error) {
-	return platformEncryptSecret(plaintext, userDataRoot)
+// from the user-data root that owns the database. prefix is the version the
+// existing secret row already used ("" when there is none): a client that
+// stored v11 secrets keeps reading them, so a v10 rewrite would lock it out.
+func encryptSecret(plaintext []byte, userDataRoot, prefix string) ([]byte, error) {
+	return platformEncryptSecret(plaintext, userDataRoot, prefix)
+}
+
+// existingSecretPrefix reports the safeStorage version an existing secret
+// row carries, so the next write keeps the same scheme the client reads.
+func existingSecretPrefix(ctx context.Context, db *sqlite.DB, keys ...string) string {
+	for _, key := range keys {
+		raw, ok, err := readItem(ctx, db, key)
+		if err != nil || !ok {
+			continue
+		}
+		blob, err := decodeBuffer(raw)
+		if err != nil {
+			continue
+		}
+		if prefix := secretPrefix(blob); prefix != "" {
+			return prefix
+		}
+	}
+	return ""
 }
 
 // decryptSecret reverses encryptSecret; used to capture the live login.

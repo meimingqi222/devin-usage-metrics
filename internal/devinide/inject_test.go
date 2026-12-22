@@ -78,6 +78,65 @@ func testSignIn() SignIn {
 	}
 }
 
+// A refresh that minted an ide_token must put it in apiKey, the sessions
+// secret and the migration marker, leaving the session token only in
+// sessionToken: the IDE rejects a session token as its apiKey.
+func TestInjectUsesIDETokenForAPIKeyAndSessions(t *testing.T) {
+	useTestKey(t)
+	dbPath, _ := stateDBFixture(t)
+	in := testSignIn()
+	in.IDEToken = "devin-session-token$ide-minted"
+	if err := Inject(context.Background(), dbPath, in); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := readRow(t, dbPath, authStatusKey)
+	if !ok {
+		t.Fatal("windsurfAuthStatus was not written")
+	}
+	var status map[string]any
+	if err := json.Unmarshal([]byte(raw), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status["apiKey"] != "devin-session-token$ide-minted" {
+		t.Fatalf("apiKey = %v, want the ide_token", status["apiKey"])
+	}
+	if status["sessionToken"] != in.Token {
+		t.Fatalf("sessionToken = %v, want the session token", status["sessionToken"])
+	}
+	for _, key := range []string{devinSessionsKey, windsurfSessionsKey} {
+		raw, ok := readRow(t, dbPath, key)
+		if !ok {
+			t.Fatalf("%s was not written", key)
+		}
+		blob, err := decodeBuffer(raw)
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		plain, err := decryptSecret(blob, "")
+		if err != nil {
+			t.Fatalf("%s does not decrypt: %v", key, err)
+		}
+		if !strings.Contains(string(plain), "devin-session-token$ide-minted") {
+			t.Fatalf("%s does not hold the ide_token: %s", key, plain)
+		}
+	}
+	stateRaw, _ := readRow(t, dbPath, extensionStateKey)
+	var state map[string]any
+	if json.Unmarshal([]byte(stateRaw), &state) != nil {
+		t.Fatal("extension state unreadable")
+	}
+	if state["windsurf.pendingApiKeyMigration"] != "devin-session-token$ide-minted" {
+		t.Fatalf("migration marker = %v, want the ide_token", state["windsurf.pendingApiKeyMigration"])
+	}
+	out, err := Capture(context.Background(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Token != in.Token || out.IDEToken != in.IDEToken {
+		t.Fatalf("capture lost the token split: %+v", out)
+	}
+}
+
 func TestInjectWritesTheIDELayout(t *testing.T) {
 	useTestKey(t)
 	dbPath, _ := stateDBFixture(t)
@@ -336,7 +395,7 @@ func TestDecodeBufferAcceptsClientAndLegacyRows(t *testing.T) {
 func TestCryptoRoundTrip(t *testing.T) {
 	useTestKey(t)
 	plain := []byte(`[{"accessToken":"x"}]`)
-	enc, err := encryptSecret(plain, "")
+	enc, err := encryptSecret(plain, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

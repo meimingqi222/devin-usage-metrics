@@ -14,9 +14,13 @@ import (
 )
 
 // SignIn is one IDE login: everything the injection writes and the capture
-// reads back. Token is the session token the IDE uses for messaging.
+// reads back. Token is the session token the IDE uses for messaging. IDEToken
+// is the machine-bound token the IDE authenticates with: when present it goes
+// into apiKey and the sessions secret, as cockpit-tools writes after
+// RegisterUser; the session token then only fills sessionToken.
 type SignIn struct {
 	Token     string
+	IDEToken  string
 	Name      string
 	Email     string
 	APIServer string
@@ -83,10 +87,16 @@ func Inject(ctx context.Context, dbPath string, in SignIn) error {
 	}
 	label := in.label()
 
+	apiKey := in.Token
+	if in.IDEToken != "" {
+		// cockpit-tools writes the RegisterUser ide_token here; a session
+		// token in apiKey is rejected at startup and the IDE asks to log in.
+		apiKey = in.IDEToken
+	}
 	// windsurfAuthStatus: what the IDE reads at startup. status=SignedIn is
 	// how it decides the login exists at all.
 	status := map[string]any{
-		"apiKey":       in.Token,
+		"apiKey":       apiKey,
 		"name":         label,
 		"apiServerUrl": apiServer,
 		"status":       "SignedIn",
@@ -101,7 +111,7 @@ func Inject(ctx context.Context, dbPath string, in SignIn) error {
 	// cockpit-tools keys the auth1 status shape off the token itself, not
 	// off the presence of a separate auth1 credential: every Devin session
 	// token (including authorization-code imports) is written this way.
-	if strings.HasPrefix(in.Token, "devin-session-token$") {
+	if strings.HasPrefix(apiKey, "devin-session-token$") || strings.HasPrefix(in.Token, "devin-session-token$") {
 		status["sessionToken"] = in.Token
 		status["authMethod"] = "auth1"
 		if in.ProtoB64 != "" {
@@ -119,25 +129,31 @@ func Inject(ctx context.Context, dbPath string, in SignIn) error {
 		return formatErr("inject", err)
 	}
 
-	// Sessions secret: [{id, accessToken, account:{label,id}, scopes}].
+	// Sessions secret: [{id, accessToken, account:{label,id}, scopes}]. The
+	// access token is the ide_token when the refresh minted one; cockpit-tools
+	// stores exactly that, and the session token alone does not authenticate.
 	subject := in.AccountID
 	if subject == "" {
 		subject = label
 	}
 	sessionsJSON, err := json.Marshal([]map[string]any{{
 		"id":          newUUID(),
-		"accessToken": in.Token,
+		"accessToken": apiKey,
 		"account":     map[string]any{"label": label, "id": subject},
 		"scopes":      []any{},
 	}})
 	if err != nil {
 		return formatErr("inject", err)
 	}
-	encSessions, err := encryptSecret(sessionsJSON, root)
+	// Keep the scheme the existing rows use: a v11 store rewritten as v10
+	// would be unreadable to the client that wrote it.
+	sessionsPrefix := existingSecretPrefix(ctx, db, devinSessionsKey, windsurfSessionsKey)
+	serverPrefix := existingSecretPrefix(ctx, db, devinServerKey, windsurfServerKey)
+	encSessions, err := encryptSecret(sessionsJSON, root, sessionsPrefix)
 	if err != nil {
 		return formatErr("encrypt sessions secret", err)
 	}
-	encServer, err := encryptSecret([]byte(apiServer), root)
+	encServer, err := encryptSecret([]byte(apiServer), root, serverPrefix)
 	if err != nil {
 		return formatErr("encrypt api-server secret", err)
 	}
@@ -195,8 +211,8 @@ func Inject(ctx context.Context, dbPath string, in SignIn) error {
 		}
 		state["apiServerUrl"] = apiServer
 		if stateKey == extensionStateKey {
-			if supportsPendingMigration(in.Token) {
-				state["windsurf.pendingApiKeyMigration"] = in.Token
+			if supportsPendingMigration(apiKey) {
+				state["windsurf.pendingApiKeyMigration"] = apiKey
 			} else {
 				delete(state, "windsurf.pendingApiKeyMigration")
 			}
@@ -272,6 +288,12 @@ func Capture(ctx context.Context, dbPath string) (SignIn, error) {
 		ProtoB64:  textOf(status["userStatusProtoBinaryBase64"]),
 	}
 	out.Token = textOf(status["apiKey"])
+	if session := textOf(status["sessionToken"]); session != "" {
+		// apiKey holds the machine-bound ide_token; the session token is the
+		// login identity a capture should report.
+		out.Token = session
+		out.IDEToken = textOf(status["apiKey"])
+	}
 	out.Name = textOf(status["name"])
 	if user, ok := status["user"].(map[string]any); ok {
 		if out.Name == "" {

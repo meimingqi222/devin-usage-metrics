@@ -24,16 +24,24 @@ func safeStoragePassword(userDataRoot string) (string, error) {
 		order = []candidate{
 			{"Windsurf Safe Storage", "Windsurf Key"},
 			{"Windsurf Safe Storage", "Windsurf"},
+			{"Windsurf Safe Storage", "windsurf"},
+			{"Windsurf Safe Storage", "Windsurf Safe Storage"},
 			{"Windsurf Safe Storage", ""},
 			{"Devin Safe Storage", "Devin"},
+			{"Devin Safe Storage", "Devin Key"},
+			{"Devin Safe Storage", "devin"},
 			{"Devin Safe Storage", ""},
 		}
 	} else {
 		order = []candidate{
 			{"Devin Safe Storage", "Devin"},
 			{"Devin Safe Storage", "Devin Key"},
+			{"Devin Safe Storage", "devin"},
 			{"Devin Safe Storage", ""},
 			{"Windsurf Safe Storage", "Windsurf Key"},
+			{"Windsurf Safe Storage", "Windsurf"},
+			{"Windsurf Safe Storage", "windsurf"},
+			{"Windsurf Safe Storage", "Windsurf Safe Storage"},
 			{"Windsurf Safe Storage", ""},
 		}
 	}
@@ -65,7 +73,7 @@ func cbcKey(userDataRoot string) ([16]byte, error) {
 	return pbkdf2SHA1Key(password, 1003), nil
 }
 
-func platformEncryptSecret(plaintext []byte, userDataRoot string) ([]byte, error) {
+func platformEncryptSecret(plaintext []byte, userDataRoot, _ string) ([]byte, error) {
 	key, err := cbcKey(userDataRoot)
 	if err != nil {
 		return nil, err

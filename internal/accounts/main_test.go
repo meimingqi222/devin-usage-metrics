@@ -42,7 +42,7 @@ func TestMain(m *testing.M) {
 	devinFind = func(context.Context) devinide.IDEProcess { return devinide.IDEProcess{} }
 	devinClose = func(context.Context, devinide.IDEProcess) error { return nil }
 	devinInject = func(context.Context, string, devinide.SignIn) error { return nil }
-	devinLaunch = func(context.Context, devinide.IDEProcess) error { return nil }
+	devinLaunch = func(context.Context, devinide.IDEProcess, string) error { return nil }
 	devinRefresh = func(context.Context, string) (DevinIDERefresh, error) {
 		return DevinIDERefresh{}, errors.New("no auth issuer in tests")
 	}

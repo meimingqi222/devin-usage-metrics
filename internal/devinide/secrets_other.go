@@ -8,7 +8,7 @@ package devinide
 // Service v11 key. They are not implemented yet; callers get a clear
 // error instead of a silent wrong write.
 
-func platformEncryptSecret(plaintext []byte, userDataRoot string) ([]byte, error) {
+func platformEncryptSecret(plaintext []byte, userDataRoot, _ string) ([]byte, error) {
 	return nil, errUnsupportedPlatform
 }
 

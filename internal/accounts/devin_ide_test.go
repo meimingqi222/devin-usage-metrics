@@ -21,6 +21,7 @@ type ideHooks struct {
 	closed    int
 	injected  []devinide.SignIn
 	launched  int
+	launchDir string
 	injectErr error
 	closeErr  error
 	stateDB   string
@@ -52,8 +53,9 @@ func useIDEHooks(t *testing.T) *ideHooks {
 		h.injected = append(h.injected, in)
 		return h.injectErr
 	}
-	devinLaunch = func(ctx context.Context, p devinide.IDEProcess) error {
+	devinLaunch = func(ctx context.Context, p devinide.IDEProcess, dir string) error {
 		h.launched++
+		h.launchDir = dir
 		return nil
 	}
 	devinRefresh = func(ctx context.Context, auth1 string) (DevinIDERefresh, error) {
@@ -72,7 +74,7 @@ func useIDEHooks(t *testing.T) *ideHooks {
 		devinFind = old[1].(func(context.Context) devinide.IDEProcess)
 		devinClose = old[2].(func(context.Context, devinide.IDEProcess) error)
 		devinInject = old[3].(func(context.Context, string, devinide.SignIn) error)
-		devinLaunch = old[4].(func(context.Context, devinide.IDEProcess) error)
+		devinLaunch = old[4].(func(context.Context, devinide.IDEProcess, string) error)
 		devinRefresh = old[5].(func(context.Context, string) (DevinIDERefresh, error))
 	})
 	return h
@@ -117,9 +119,18 @@ func TestDevinIDEAccountSwitchesBothStores(t *testing.T) {
 	if hooks.refreshed != 1 || hooks.closed != 1 || len(hooks.injected) != 1 || hooks.launched != 1 {
 		t.Fatalf("refresh/close/inject/launch = %d/%d/%d/%d", hooks.refreshed, hooks.closed, len(hooks.injected), hooks.launched)
 	}
+	if want := filepath.Dir(filepath.Dir(filepath.Dir(hooks.stateDB))); hooks.launchDir != want {
+		t.Fatalf("relaunch targeted %q, want the injected directory %q", hooks.launchDir, want)
+	}
 	in := hooks.injected[0]
 	if in.Token != "devin-session-token$fresh" {
 		t.Fatalf("the IDE was injected with %q instead of the refreshed session token", in.Token)
+	}
+	if in.IDEToken != "devin-session-token$minted" {
+		t.Fatalf("the IDE was injected without the refreshed ide_token: %+v", in)
+	}
+	if in.APIServer != devinAPIServer {
+		t.Fatalf("an auth1 login with no saved server injected %q, want %q", in.APIServer, devinAPIServer)
 	}
 	if in.Name != "Saved User" || in.Email != "saved@example.com" || in.ProtoB64 == "" {
 		t.Fatal("the IDE injection lost the account's display fields")

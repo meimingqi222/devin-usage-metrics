@@ -246,6 +246,9 @@ func NormalizeDevinDocument(doc map[string]any) map[string]any {
 	if plan := firstString(doc, "plan", "copilot_plan"); plan != "" {
 		out["plan"] = plan
 	}
+	if server := firstString(doc, "api_server_url", "windsurf_api_server_url"); server != "" {
+		out["api_server_url"] = server
+	}
 	if session := firstString(doc, "session_token", "devin_session_token", "windsurf_auth_token"); session != "" {
 		out["session_token"] = session
 	}
