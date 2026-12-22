@@ -14,31 +14,52 @@ import (
 	"github.com/meimingqi222/devin-usage-metrics/internal/sqlite"
 )
 
-// RiverPilotDatabasePath returns the one local history database to inspect.
-func RiverPilotDatabasePath() string { return riverPilotPaths()[0] }
+// RiverPilotDatabasePath returns the one local history database to
+// inspect: the first candidate that exists, or the preferred candidate
+// when none does (so errors name the expected location).
+func RiverPilotDatabasePath() string {
+	paths := riverPilotPaths()
+	for _, p := range paths {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return paths[0]
+}
 
 func riverPilotPaths() []string {
 	homeDir, _ := os.UserHomeDir()
-	return []string{riverPilotPathForOS(runtime.GOOS, homeDir, os.Getenv)}
+	return riverPilotCandidates(runtime.GOOS, homeDir, os.Getenv)
 }
 
-func riverPilotPathForOS(goos, homeDir string, getenv func(string) string) string {
+// riverPilotCandidates lists history locations in preference order; the
+// loader takes the first that exists. The macOS app's daemon keeps the
+// same XDG-style layout as Linux (~/.local/share/river-pilot), so the
+// Application Support location is only a fallback candidate there.
+func riverPilotCandidates(goos, homeDir string, getenv func(string) string) []string {
 	if base := strings.TrimSpace(getenv("RIVER_PILOT_HOME")); base != "" {
-		return filepath.Join(base, "threads.sqlite")
+		return []string{filepath.Join(base, "threads.sqlite")}
+	}
+	if goos == "windows" {
+		base := getenv("LOCALAPPDATA")
+		if base == "" {
+			base = filepath.Join(homeDir, "AppData", "Local")
+		}
+		return []string{filepath.Join(base, "river-pilot", "threads.sqlite")}
 	}
 	base := getenv("XDG_DATA_HOME")
 	if base == "" {
 		base = filepath.Join(homeDir, ".local", "share")
 	}
+	paths := []string{filepath.Join(base, "river-pilot", "threads.sqlite")}
 	if goos == "darwin" {
-		base = filepath.Join(homeDir, "Library", "Application Support")
-	} else if goos == "windows" {
-		base = getenv("LOCALAPPDATA")
-		if base == "" {
-			base = filepath.Join(homeDir, "AppData", "Local")
-		}
+		paths = append(paths, filepath.Join(homeDir, "Library", "Application Support", "river-pilot", "threads.sqlite"))
 	}
-	return filepath.Join(base, "river-pilot", "threads.sqlite")
+	return paths
+}
+
+func riverPilotPathForOS(goos, homeDir string, getenv func(string) string) string {
+	return riverPilotCandidates(goos, homeDir, getenv)[0]
 }
 
 type riverPilotThread struct {
