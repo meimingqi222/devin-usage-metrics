@@ -698,7 +698,7 @@ func loadAccountSource(a Account) (object, string, error) {
 		}
 	}
 	if a.Provider == "codex" && liveCodexAuthSource(a) {
-		d, err := readEffectiveCodexAuth(a, true)
+		d, err := readEffectiveCodexAuth(a, KeychainAllowed())
 		return d, a.source, err
 	}
 	d, e := readDoc(a.source)

@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/meimingqi222/devin-usage-metrics/internal/configfile"
 )
 
 // Test doubles avoid touching the real Credential Manager or macOS keychain.
@@ -36,7 +38,14 @@ func codexConfiguredLogin(base string) (mode, forced string, err error) {
 // readEffectiveCodexAuth shares the configured store decision with writing
 // and verification. A refresh-only secure record is still a usable sign-in.
 func readEffectiveCodexAuth(a Account, allowKeychain bool) (object, error) {
-	mode, _, err := codexConfiguredLogin(codexBaseDir())
+	return readEffectiveCodexAuthAt(codexBaseDir(), a, allowKeychain)
+}
+
+func readEffectiveCodexAuthAt(base string, a Account, allowKeychain bool) (object, error) {
+	mode, _, err := codexConfiguredLogin(base)
+	if mode == "" && exists(a.source) {
+		return readDoc(a.source)
+	}
 	if err != nil || mode != "keyring" && mode != "auto" && mode != "" {
 		return readDoc(a.source)
 	}
@@ -46,7 +55,7 @@ func readEffectiveCodexAuth(a Account, allowKeychain bool) (object, error) {
 		}
 		return object{}, nil // no keychain read without consent
 	}
-	secure, found, secureErr := codexSecureRead(codexBaseDir())
+	secure, found, secureErr := codexSecureRead(base)
 	if secureErr != nil && mode == "keyring" {
 		return nil, secureErr
 	}
@@ -59,10 +68,10 @@ func readEffectiveCodexAuth(a Account, allowKeychain bool) (object, error) {
 	return readDoc(a.source)
 }
 
-// An unset store keeps its legacy file fallback until a usable secure entry
-// exists. Explicit auto/keyring modes use the configured secure store.
-// Selected auth contents never change an explicit storage choice.
-func codexWriteStore(base string) (mode string, secure bool, err error) {
+// Keep an unset store's legacy refresh behavior, but never let an old
+// secure record replace the file login that current Codex uses by default.
+// Explicit auto/keyring modes use the configured secure store.
+func codexWriteStore(base string, switching bool) (mode string, secure bool, err error) {
 	mode, _, err = codexConfiguredLogin(base)
 	if err != nil {
 		return "", false, err
@@ -70,16 +79,23 @@ func codexWriteStore(base string) (mode string, secure bool, err error) {
 	switch mode {
 	case "file":
 		return mode, false, nil
-	case "", "auto", "keyring":
+	case "":
+		// Current Codex defaults to auth.json. Never replace a file login
+		// merely because a credential from an old keyring profile remains.
+		return mode, false, nil
+	case "auto", "keyring":
 	default:
 		return "", false, errors.New("Codex config.toml has an unsupported cli_auth_credentials_store")
 	}
-	if mode == "" {
+	if mode == "auto" && switching {
 		if runtime.GOOS == "darwin" && !KeychainAllowed() {
 			return mode, false, nil
 		}
-		doc, found, err := codexSecureRead(base)
-		return mode, found && codexSupportsSwitch(doc), err
+		_, found, storeErr := codexSecureRead(base)
+		if storeErr != nil {
+			return mode, false, nil
+		}
+		return mode, found, nil
 	}
 	if runtime.GOOS == "darwin" && !KeychainAllowed() {
 		return "", false, errors.New("Codex keychain access is not enabled")
@@ -110,12 +126,27 @@ func (a Account) WriteCodexSwitch(d object) error { return writeCodexCredential(
 
 type codexLoginChange struct{ previous, applied string }
 
-func writeCodexCredential(a Account, d object, switchLogin bool) (err error) {
+func writeCodexCredential(a Account, d object, switchLogin bool) error {
+	if !switchLogin {
+		return writeCodexCredentialLocked(a, d, false)
+	}
 	base := codexBaseDir()
 	if filepath.Base(a.source) == "auth.json" {
 		base = filepath.Dir(a.source)
 	}
-	mode, secure, err := codexWriteStore(base)
+	// Hold the same transaction lock as Codex MCP edits until policy,
+	// credentials, and effective read-back have all been verified.
+	return configfile.WithLock(codexConfigFile(base), func() error {
+		return writeCodexCredentialLocked(a, d, true)
+	})
+}
+
+func writeCodexCredentialLocked(a Account, d object, switchLogin bool) (err error) {
+	base := codexBaseDir()
+	if filepath.Base(a.source) == "auth.json" {
+		base = filepath.Dir(a.source)
+	}
+	mode, secure, err := codexWriteStore(base, switchLogin)
 	if err != nil {
 		return err
 	}
@@ -129,7 +160,7 @@ func writeCodexCredential(a Account, d object, switchLogin bool) (err error) {
 			if err == nil || change == nil {
 				return
 			}
-			if restoreErr := restoreCodexForcedLogin(base, change.previous, change.applied); restoreErr != nil {
+			if restoreErr := restoreCodexForcedLoginLocked(base, change.previous, change.applied); restoreErr != nil {
 				err = errors.Join(err, fmt.Errorf("restore Codex login mode: %w", restoreErr))
 			}
 		}()
@@ -137,6 +168,7 @@ func writeCodexCredential(a Account, d object, switchLogin bool) (err error) {
 	if secure {
 		secureErr := codexSecureWrite(base, d)
 		if secureErr == nil {
+			// Remove the fallback only after a successful secure write.
 			if err := os.Remove(codexAuthPath(base)); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("remove replaced Codex auth file: %w", err)
 			}
@@ -147,44 +179,51 @@ func writeCodexCredential(a Account, d object, switchLogin bool) (err error) {
 			if readErr != nil {
 				return readErr
 			}
-			if found {
-				return secureErr
-			}
-			if err := codexJSONWrite(codexAuthPath(base), d); err != nil {
-				return err
+			if !found {
+				if err := codexJSONWrite(codexAuthPath(base), d); err != nil {
+					return err
+				}
+			} else {
+				// Never accept a file fallback while a different secure login
+				// remains visible in Codex's auto store.
+				current, err := readEffectiveCodexAuthAt(base, a, true)
+				if err != nil || !reflect.DeepEqual(current, d) {
+					return secureErr
+				}
 			}
 		}
 	} else if err := codexJSONWrite(a.source, d); err != nil {
 		return err
 	}
-	actual, err := verifyCodexAccount(a, base)
-	if err != nil {
-		return err
-	}
 	if switchLogin {
+		// The final check follows discovery's precedence, including auto's
+		// last usable secure/file fallback, not only the pre-write choice.
+		actual, err := readEffectiveCodexAuthAt(base, a, true)
+		if err != nil {
+			return fmt.Errorf("read back effective Codex auth: %w", err)
+		}
 		if !reflect.DeepEqual(actual, d) {
 			return errors.New("Codex read back a different account after the switch")
 		}
-		// Always validate policy, including when no initial rewrite was needed.
-		if err := verifyCodexLoginPolicy(base, d); err != nil {
-			return err
-		}
+		return verifyCodexLoginPolicy(base, d)
 	}
-	return nil
+	_, err = verifyCodexAccount(a, base)
+	return err
 }
 
 func verifyCodexAccount(a Account, base string) (object, error) {
-	_, secure, err := codexWriteStore(base)
+	_, secure, err := codexWriteStore(base, false)
 	if err != nil {
 		return nil, err
 	}
 	if secure {
+		// Refresh-only records have no access token but may hold a refresh token.
 		doc, found, err := codexSecureRead(base)
 		if err != nil {
 			return nil, fmt.Errorf("read back Codex auth store: %w", err)
 		}
-		if !found || !codexSupportsSwitch(doc) {
-			return nil, errors.New("Codex secure auth store is empty or incomplete")
+		if !found {
+			return nil, errors.New("Codex secure auth store is empty")
 		}
 		return doc, nil
 	}
@@ -215,7 +254,7 @@ func verifyCodexLoginPolicy(base string, d object) error {
 
 // The legacy whole-file restore could replace newer unrelated configuration.
 // Restore only when the target field still has the value this switch applied.
-func restoreCodexForcedLogin(base, previous, applied string) error {
+func restoreCodexForcedLoginLocked(base, previous, applied string) error {
 	path := codexConfigFile(base)
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -235,7 +274,7 @@ func restoreCodexForcedLogin(base, previous, applied string) error {
 	if err != nil {
 		return err
 	}
-	return atomicWriteBytes(path, reconciled, ".codex-config-*")
+	return codexConfigWrite(path, string(reconciled))
 }
 
 // TOML parsing below is deliberately limited to simple root-level auth-policy
@@ -380,24 +419,84 @@ func codexTableHeader(line string) bool {
 	return false
 }
 
+func codexRootMultiline(lines []string, line int) (int, bool) {
+	eq := codexTOMLEquals(lines[line])
+	if eq < 0 {
+		return line, false
+	}
+	rhs := lines[line][eq+1:]
+	start := leadingTOMLSpace(rhs)
+	if start+3 > len(rhs) {
+		return line, false
+	}
+	quote := rhs[start]
+	if quote != '\'' && quote != '"' || start+2 >= len(rhs) || rhs[start+1] != quote || rhs[start+2] != quote {
+		return line, false
+	}
+	for end := line; end < len(lines); end++ {
+		text, offset := lines[end], 0
+		if end == line {
+			offset = eq + 1 + start + 3
+		}
+		for offset < len(text) {
+			if quote == '"' && text[offset] == '\\' {
+				offset += 2
+				continue
+			}
+			if offset+3 > len(text) || text[offset] != quote || text[offset+1] != quote || text[offset+2] != quote {
+				offset++
+				continue
+			}
+			rest := strings.TrimSpace(text[offset+3:])
+			if rest != "" && !strings.HasPrefix(rest, "#") {
+				return line, false
+			}
+			return end, true
+		}
+	}
+	return line, true
+}
+
+func codexRootSettingAt(lines []string, i int) (codexTOMLSetting, int, error) {
+	eq := codexTOMLEquals(lines[i])
+	if eq < 0 {
+		return codexTOMLSetting{}, i, nil
+	}
+	key, err := codexTOMLKey(lines[i][:eq])
+	if err != nil {
+		return codexTOMLSetting{}, i, err
+	}
+	if end, multiline := codexRootMultiline(lines, i); multiline {
+		if key == "cli_auth_credentials_store" || key == "forced_login_method" {
+			return codexTOMLSetting{}, end, errors.New(key + " must be a basic or literal string")
+		}
+		return codexTOMLSetting{key: key}, end, nil
+	}
+	setting, err := codexRootSetting(lines[i])
+	return setting, i, err
+}
+
 func scanCodexLoginConfig(raw []byte, fn func(codexTOMLSetting) error) error {
 	root := true
-	for _, line := range strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n") {
-		if codexTableHeader(line) {
+	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
+	for i := 0; i < len(lines); i++ {
+		if codexTableHeader(lines[i]) {
 			root = false
 			continue
 		}
 		if !root {
 			continue
 		}
-		setting, err := codexRootSetting(line)
+		setting, end, err := codexRootSettingAt(lines, i)
+		i = end
 		if err != nil {
 			return err
 		}
-		if setting.key != "" {
-			if err := fn(setting); err != nil {
-				return err
-			}
+		if setting.key == "" {
+			continue
+		}
+		if err := fn(setting); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -430,20 +529,21 @@ func replaceCodexForcedLogin(raw []byte, value string) ([]byte, error) {
 	lines := strings.Split(strings.ReplaceAll(string(raw), "\r\n", "\n"), "\n")
 	root := true
 	changed := false
-	for i, line := range lines {
-		if codexTableHeader(line) {
+	for i := 0; i < len(lines); i++ {
+		if codexTableHeader(lines[i]) {
 			root = false
 			continue
 		}
 		if !root {
 			continue
 		}
-		setting, err := codexRootSetting(line)
+		setting, end, err := codexRootSettingAt(lines, i)
+		i = end
 		if err != nil {
 			return nil, err
 		}
 		if setting.key == "forced_login_method" {
-			lines[i] = line[:setting.start] + strconv.Quote(value) + line[setting.end:]
+			lines[i] = lines[i][:setting.start] + strconv.Quote(value) + lines[i][setting.end:]
 			changed = true
 		}
 	}
@@ -454,6 +554,10 @@ func replaceCodexForcedLogin(raw []byte, value string) ([]byte, error) {
 }
 
 func reconcileCodexConfig(base string, d object) (*codexLoginChange, error) {
+	return reconcileCodexConfigLocked(base, d)
+}
+
+func reconcileCodexConfigLocked(base string, d object) (*codexLoginChange, error) {
 	path := codexConfigFile(base)
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {

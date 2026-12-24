@@ -10,6 +10,9 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/meimingqi222/devin-usage-metrics/internal/configfile"
 )
 
 // All credentials and secure stores are local, synthetic test doubles.
@@ -86,6 +89,11 @@ func TestCodexSwitchReconcilesEffectiveAuthConfig(t *testing.T) {
 
 func TestCodexSwitchAPIKeyUsesConfiguredSecureStore(t *testing.T) {
 	base, saved := useSyntheticKeyring(t)
+	if runtime.GOOS == "darwin" {
+		if err := SetKeychainAllowed(true); err != nil {
+			t.Fatal(err)
+		}
+	}
 	configPath := syntheticSwitchConfig(t, base, "cli_auth_credentials_store = \"keyring\"\nforced_login_method = \"chatgpt\"\nmodel = \"gpt-5\"\n")
 	wrong := object{"OPENAI_API_KEY": "leftover-fixture"}
 	if err := atomicWrite(filepath.Join(base, "auth.json"), wrong); err != nil {
@@ -194,33 +202,31 @@ func TestCodexSwitchPreservesConcurrentConfigEditOnFailure(t *testing.T) {
 	}
 }
 
-func TestCodexSwitchUnsetStoreVerifiesExistingSecureAuth(t *testing.T) {
+func TestCodexSwitchUnsetStorePreservesEffectiveFile(t *testing.T) {
 	base, saved := useSyntheticKeyring(t)
-	if runtime.GOOS == "darwin" {
-		if err := SetKeychainAllowed(true); err != nil {
-			t.Fatal(err)
-		}
-	}
 	*saved = object{"tokens": object{"access_token": "previous-fixture"}}
 	selected := object{"tokens": object{"access_token": "selected-fixture"}}
+	account := syntheticSwitchAccount(base)
 	if err := atomicWrite(filepath.Join(base, "auth.json"), object{"tokens": object{"access_token": "stale-file-fixture"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := syntheticSwitchAccount(base).WriteCodexSwitch(selected); err != nil {
+	if err := account.WriteCodexSwitch(selected); err != nil {
 		t.Fatal(err)
 	}
-	got, err := syntheticSwitchAccount(base).CredentialDoc()
+	got, err := account.CredentialDoc()
 	if err != nil || !reflect.DeepEqual(got, selected) {
-		t.Fatalf("account-layer read after unset-mode switch failed: %v", err)
+		t.Fatalf("account-layer file read after unset-mode switch failed: %v", err)
 	}
-	foundLogin := false
-	for _, account := range Discover(false) {
-		if account.Key == "codex-local" {
-			foundLogin = true
-		}
+	visible, err := readEffectiveCodexAuth(account, true)
+	if err != nil || !reflect.DeepEqual(visible, selected) {
+		t.Fatal("old keyring credential masks the selected file login without an explicit store setting")
 	}
-	if !foundLogin {
-		t.Fatal("secure-only unset-mode login disappeared from discovery")
+	if *saved == nil {
+		t.Fatal("an unset legacy keyring entry should not be overwritten")
+	}
+	_, forced, err := codexConfiguredLogin(base)
+	if err != nil || forced != "" {
+		t.Fatalf("an unrelated login policy should not be introduced without config: %q %v", forced, err)
 	}
 }
 
@@ -253,6 +259,25 @@ func TestCodexQuotaRefreshDoesNotChangeLoginConfig(t *testing.T) {
 	}
 }
 
+func TestCodexAutoFallbackPreservesFile(t *testing.T) {
+	base, saved := useSyntheticKeyring(t)
+	config := syntheticSwitchConfig(t, base, "cli_auth_credentials_store = \"auto\"\n")
+	*saved = nil
+	codexSecureWrite = func(string, object) error { return errors.New("synthetic keychain unavailable") }
+	selected := object{"tokens": object{"access_token": "selected-fixture"}}
+	if err := syntheticSwitchAccount(base).WriteCodexSwitch(selected); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readDoc(filepath.Join(base, "auth.json"))
+	if err != nil || !reflect.DeepEqual(got, selected) {
+		t.Fatal("auto keychain refusal did not retain auth.json fallback")
+	}
+	if mode, _, err := codexConfiguredLogin(base); err != nil || mode != "auto" {
+		t.Fatal("auto fallback silently rewrote the store mode")
+	}
+	_ = config
+}
+
 func TestCodexAuthStorePrecedenceAndRefreshIdentity(t *testing.T) {
 	base, saved := useSyntheticKeyring(t)
 	syntheticSwitchConfig(t, base, "cli_auth_credentials_store = \"auto\"\n")
@@ -264,6 +289,104 @@ func TestCodexAuthStorePrecedenceAndRefreshIdentity(t *testing.T) {
 	got, err := readEffectiveCodexAuth(syntheticSwitchAccount(base), true)
 	if err != nil || !reflect.DeepEqual(got, secure) {
 		t.Fatal("refresh-only secure credential was mistaken for an empty login")
+	}
+}
+
+func TestCodexAutoOldSecureLoginCannotHideBehindFile(t *testing.T) {
+	base, saved := useSyntheticKeyring(t)
+	syntheticSwitchConfig(t, base, "cli_auth_credentials_store = \"auto\"\n")
+	*saved = object{"tokens": object{"access_token": "old-secure-fixture"}}
+	selected := object{"tokens": object{"access_token": "selected-file-fixture"}}
+	if err := codexJSONWrite(codexAuthPath(base), selected); err != nil {
+		t.Fatal(err)
+	}
+	codexSecureWrite = func(string, object) error { return errors.New("synthetic secure write refused") }
+	if err := syntheticSwitchAccount(base).WriteCodexSwitch(selected); err == nil {
+		t.Fatal("auto fallback accepted auth.json while a different secure account remained visible")
+	}
+}
+
+func TestCodexMultilineStringsDoNotHideLoginPolicy(t *testing.T) {
+	base := switchCodexSyntheticStore(t)
+	path := syntheticSwitchConfig(t, base, `
+cli_auth_credentials_store = "file"
+basic = """[fake.basic]
+# [commented.table]
+forced_login_method = "verbatim-chatgpt"
+"""
+literal = '''[[fake.literal]]
+forced_login_method = "verbatim-api"
+cli_auth_credentials_store = "keyring"
+'''
+forced_login_method = "api"
+["quoted-table"]
+forced_login_method = "unchanged-in-table"
+`)
+	account := syntheticSwitchAccount(base)
+	selected := object{"tokens": object{"access_token": "selected-fixture"}}
+	if err := account.WriteCodexSwitch(selected); err != nil {
+		t.Fatal(err)
+	}
+	raw := string(mustFixtureFile(t, path))
+	for _, text := range []string{`forced_login_method = "verbatim-chatgpt"`, `forced_login_method = "verbatim-api"`, `forced_login_method = "unchanged-in-table"`, `cli_auth_credentials_store = "keyring"`} {
+		if !strings.Contains(raw, text) {
+			t.Fatal("multiline text or a table setting was treated as a root policy")
+		}
+	}
+	_, forced, err := codexConfiguredLogin(base)
+	if err != nil || forced != "chatgpt" {
+		t.Fatalf("multiline text hid the root policy from read back: %q %v", forced, err)
+	}
+}
+
+func TestCodexSwitchSerializesConfigAcrossProcesses(t *testing.T) {
+	base := switchCodexSyntheticStore(t)
+	path := syntheticSwitchConfig(t, base, "cli_auth_credentials_store = \"file\"\n")
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	go func() {
+		_ = configfile.WithLock(path, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	<-locked
+	writeTried := make(chan struct{})
+	codexConfigWrite = func(path, text string) error {
+		close(writeTried)
+		return atomicWriteBytes(path, []byte(text), ".codex-config-*")
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- syntheticSwitchAccount(base).WriteCodexSwitch(object{"tokens": object{"access_token": "fixture"}})
+	}()
+	select {
+	case <-writeTried:
+		close(release)
+		<-done
+		t.Fatal("config write started while another process held the config lock")
+	case <-time.After(50 * time.Millisecond):
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCodexLoadHonorsKeychainConsent(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("macOS keychain consent")
+	}
+	base := switchCodexSyntheticStore(t)
+	syntheticSwitchConfig(t, base, "cli_auth_credentials_store = \"keyring\"\n")
+	reads := 0
+	codexSecureRead = func(string) (object, bool, error) {
+		reads++
+		return object{"tokens": object{"access_token": "synthetic-fixture"}}, true, nil
+	}
+	if _, _, err := loadAccountSource(syntheticSwitchAccount(base)); err == nil && reads != 0 {
+		t.Fatal("quota loading read the keychain without consent")
 	}
 }
 
