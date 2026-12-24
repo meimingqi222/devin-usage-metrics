@@ -779,7 +779,11 @@ func (s *Store) SwitchContext(ctx context.Context, provider, id string, live quo
 			return errLiveChanged
 		}
 	}
-	if err := live.WriteCredential(targetDoc); err != nil {
+	writeLogin := live.WriteCredential
+	if provider == "codex" {
+		writeLogin = live.WriteCodexSwitch
+	}
+	if err := writeLogin(targetDoc); err != nil {
 		// Put the previous login back so a failed write does not leave a
 		// half-switched account. A failed restore keeps the journal.
 		if missingBefore || live.WriteCredential(before) == nil {

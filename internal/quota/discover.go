@@ -418,22 +418,11 @@ func Discover(allowKeychain bool) []Account {
 			}
 		}
 		label := map[string]string{"claude": "Claude", "codex": "Codex", "grok": "Grok", "antigravity": "Antigravity"}[p]
-		d, _ := readDoc(path)
-		secureCodex := false
-		if p == "codex" && codexSecureStoreConfigured() {
-			mode, _ := codexStoreConfig()
-			if runtime.GOOS != "darwin" || allowKeychain {
-				if secure, found, err := readCodexSecureAuth(codexBaseDir()); err == nil && found {
-					d = secure
-					secureCodex = true
-				}
-			}
-			keychainBlocked := runtime.GOOS == "darwin" && !allowKeychain
-			if !secureCodex && (mode == "keyring" || keychainBlocked) {
-				// Without consent the secure entry's existence is unknown; using a
-				// leftover file login can rotate tokens out from under it.
-				d = object{}
-			}
+		d := object(nil)
+		if p != "codex" {
+			d, _ = readDoc(path)
+		} else {
+			d, _ = readEffectiveCodexAuth(ProfileAccount("codex-local", "codex", label, path), allowKeychain)
 		}
 		service := ""
 		if p == "claude" {
@@ -505,7 +494,7 @@ func Discover(allowKeychain bool) []Account {
 		}
 		if keychain {
 			out = append(out, Account{p + "-keychain", p, label, "keychain:" + service})
-		} else if exists(path) || secureCodex {
+		} else if exists(path) || len(d) != 0 {
 			out = append(out, Account{p + "-local", p, label, path})
 		}
 	}
@@ -708,26 +697,9 @@ func loadAccountSource(a Account) (object, string, error) {
 			}
 		}
 	}
-	if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() {
-		mode, _ := codexStoreConfig()
-		var secure object
-		var found bool
-		var secureErr error
-		if runtime.GOOS != "darwin" || KeychainAllowed() {
-			secure, found, secureErr = readCodexSecureAuth(codexBaseDir())
-			if found {
-				return secure, a.source, nil
-			}
-		}
-		keychainBlocked := runtime.GOOS == "darwin" && !KeychainAllowed()
-		if mode == "keyring" || keychainBlocked {
-			if secureErr != nil {
-				return nil, a.source, secureErr
-			}
-			return object{}, a.source, nil
-		}
-		// auto falls through to auth.json when the secure entry is known to be
-		// absent or unavailable, matching Codex's own store selection.
+	if a.Provider == "codex" && liveCodexAuthSource(a) {
+		d, err := readEffectiveCodexAuth(a, true)
+		return d, a.source, err
 	}
 	d, e := readDoc(a.source)
 	return d, a.source, e
@@ -928,30 +900,8 @@ func (a Account) WriteCredential(d object) error {
 	case filepath.Ext(a.source) == ".vscdb":
 		return WriteAntigravityStateToken(a.source, d)
 	default:
-		if a.Provider == "codex" && liveCodexAuthSource(a) && codexSecureStoreConfigured() {
-			base := codexBaseDir()
-			mode, _ := codexStoreConfig()
-			if runtime.GOOS == "darwin" && !KeychainAllowed() {
-				return errors.New("Codex keychain access is not enabled")
-			}
-			secureErr := writeCodexSecureAuth(base, d)
-			if secureErr == nil {
-				// A readable auth.json fallback wins when the secure entry is absent;
-				// leaving it behind can resurrect the previous login.
-				_ = os.Remove(codexAuthPath(base))
-				return nil
-			}
-			if mode != "auto" {
-				return secureErr
-			}
-			_, found, readErr := readCodexSecureAuth(base)
-			if readErr != nil {
-				return readErr
-			}
-			if found {
-				return secureErr
-			}
-			return atomicWrite(codexAuthPath(base), d)
+		if a.Provider == "codex" && liveCodexAuthSource(a) {
+			return writeCodexCredential(a, d, false)
 		}
 		return atomicWrite(a.source, d)
 	}
