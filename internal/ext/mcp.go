@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/meimingqi222/devin-usage-metrics/internal/configfile"
 	"github.com/meimingqi222/devin-usage-metrics/internal/model"
 )
 
@@ -429,6 +430,13 @@ func RemoveMCP(name string, agents []model.Agent) error {
 }
 
 func writeOneMCP(t target, m MCP) error {
+	if t.agent != model.Codex || t.mcpDialect != dialectTOML {
+		return writeOneMCPUnlocked(t, m)
+	}
+	return configfile.WithLock(t.mcpPath, func() error { return writeOneMCPUnlocked(t, m) })
+}
+
+func writeOneMCPUnlocked(t target, m MCP) error {
 	text, err := readText(t.mcpPath)
 	if err != nil {
 		return err
@@ -492,30 +500,43 @@ func writeMCP(t target, m MCP) error {
 func deleteMCP(t target, name string) error {
 	paths := append([]string{t.mcpPath}, extraMCPFiles(t)...)
 	for _, path := range paths {
-		text, err := readText(path)
-		if err != nil {
-			return err
-		}
-		if strings.TrimSpace(text) == "" {
-			continue
-		}
-		var edited string
-		if strings.HasSuffix(path, ".toml") || t.mcpDialect == dialectTOML && path == t.mcpPath {
-			edited, err = deleteTOMLServer(text, name)
+		var err error
+		if t.agent == model.Codex && t.mcpDialect == dialectTOML {
+			err = configfile.WithLock(path, func() error { return deleteMCPFile(t, path, name) })
 		} else {
-			key := t.mcpKey
-			if strings.HasSuffix(path, "mcp.json") && t.agent == model.OpenCode {
-				key = "mcpServers"
-			}
-			edited, err = deleteJSONC(text, name, []string{key})
+			err = deleteMCPFile(t, path, name)
 		}
 		if err != nil {
 			return err
 		}
-		if edited != text {
-			if err := atomicWrite(path, []byte(edited)); err != nil {
-				return err
-			}
+	}
+	return nil
+}
+
+func deleteMCPFile(t target, path, name string) error {
+	text, err := readText(path)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(text) == "" {
+		return nil
+	}
+	var edited string
+	if strings.HasSuffix(path, ".toml") || t.mcpDialect == dialectTOML && path == t.mcpPath {
+		edited, err = deleteTOMLServer(text, name)
+	} else {
+		key := t.mcpKey
+		if strings.HasSuffix(path, "mcp.json") && t.agent == model.OpenCode {
+			key = "mcpServers"
+		}
+		edited, err = deleteJSONC(text, name, []string{key})
+	}
+	if err != nil {
+		return err
+	}
+	if edited != text {
+		if err := atomicWrite(path, []byte(edited)); err != nil {
+			return err
 		}
 	}
 	return nil
